@@ -1,5 +1,6 @@
 import sqlite3
 
+from models import Document
 
 from pathlib import Path
 
@@ -22,6 +23,28 @@ def create_database() -> None:
             created_at TEXT NOT NULL
         )
         """
+    )
+
+    connection.commit()
+    connection.close()
+
+def save_document(document: Document) -> None:
+    connection = sqlite3.connect(DATABASE_NAME)
+
+    cursor = connection.cursor()
+
+    cursor.execute(
+        """
+        INSERT INTO documents
+        (filename, filepath, content, created_at)
+        VALUES (?, ?, ?, ?)
+        """,
+        (
+            document.filename,
+            document.filepath,
+            document.content,
+            document.created_at.isoformat(),
+        ),
     )
 
     connection.commit()
