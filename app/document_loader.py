@@ -1,11 +1,8 @@
 from pathlib import Path
-
+from pypdf import PdfReader
 
 def load_text_file(file_path: Path) -> str:
     return file_path.read_text(encoding="utf-8")
-
-from pypdf import PdfReader
-
 
 def load_pdf_file(file_path: Path) -> str:
     reader = PdfReader(file_path)
