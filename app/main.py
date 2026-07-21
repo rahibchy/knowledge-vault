@@ -1,4 +1,8 @@
+from database import create_database
+
+
 def main() -> None:
+    create_database()
     print("Knowledge Vault is starting...")
 
 
