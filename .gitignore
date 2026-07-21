@@ -2,3 +2,4 @@
 __pycache__/
 *.pyc
 knowledge_vault.db
+vector_db/
