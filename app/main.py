@@ -1,7 +1,6 @@
 from cli import show_menu
 from database import create_database
 from document_service import import_document
-from ai_assistant import ask_knowledge_vault
 from document_display import show_documents
 from chat import start_chat
 
