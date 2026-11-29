@@ -1,29 +1,32 @@
-from datetime import datetime
-from pathlib import Path
-
-from database import create_database, save_document
-from document_loader import load_document
-from models import Document
+from cli import show_menu
+from database import create_database
+from document_service import import_document
+from ai_assistant import ask_knowledge_vault
+from document_display import show_documents
+from chat import start_chat
 
 
 def main() -> None:
     create_database()
+    while True:
+        choice = show_menu()
 
-    file_path = Path("documents/test.txt")
+        if choice == "1":
+            file_path = input("\nEnter the path to your document: ")
+            import_document(file_path)
 
-    content = load_document(file_path)
+        elif choice == "2":
+            start_chat()
 
-    document = Document(
-        id=None,
-        filename=file_path.name,
-        filepath=str(file_path),
-        content=content,
-        created_at=datetime.now(),
-    )
+        elif choice == "3":
+            show_documents()
 
-    save_document(document)
+        elif choice == "4":
+            print("\nGoodbye!")
+            break
 
-    print("Document saved successfully!")
+        else:
+            print("\nInvalid option. Please try again.")
 
 
 if __name__ == "__main__":

@@ -49,3 +49,21 @@ def save_document(document: Document) -> None:
 
     connection.commit()
     connection.close()
+
+def get_all_documents() -> list[tuple]:
+    connection = sqlite3.connect(DATABASE_NAME)
+
+    cursor = connection.cursor()
+
+    cursor.execute(
+        """
+        SELECT filename, filepath, created_at
+        FROM documents
+        """
+    )
+
+    documents = cursor.fetchall()
+
+    connection.close()
+
+    return documents
