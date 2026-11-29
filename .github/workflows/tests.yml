@@ -1,0 +1,18 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      # The tests need only the lightweight packages, not the embedding model or Ollama
+      - run: pip install langchain-core==1.5.0 langchain-text-splitters==1.1.2 langchain-community==0.4.2 pytest==9.2.0
+      - run: pytest -q

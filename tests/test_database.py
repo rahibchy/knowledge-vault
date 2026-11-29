@@ -1,23 +1,31 @@
 import sqlite3
 
-from app.database import create_database
+import database
 
 
-def test_database_creation():
-    create_database()
+def test_database_creation(tmp_path, monkeypatch):
+    db = tmp_path / "vault.db"
+    monkeypatch.setattr(database, "DATABASE_NAME", db)
 
-    connection = sqlite3.connect("knowledge_vault.db")
-    cursor = connection.cursor()
+    database.create_database()
 
-    cursor.execute(
-        """
-        SELECT name FROM sqlite_master 
-        WHERE type='table' AND name='documents'
-        """
-    )
-
-    result = cursor.fetchone()
+    connection = sqlite3.connect(db)
+    result = connection.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='documents'"
+    ).fetchone()
+    connection.close()
 
     assert result is not None
 
-    connection.close()
+
+def test_document_exists_detects_reimport(tmp_path, monkeypatch):
+    from datetime import datetime
+
+    from models import Document
+
+    monkeypatch.setattr(database, "DATABASE_NAME", tmp_path / "vault.db")
+    database.create_database()
+
+    assert not database.document_exists("docs/handbook.txt")
+    database.save_document(Document(None, "handbook.txt", "docs/handbook.txt", "text", datetime.now()))
+    assert database.document_exists("docs/handbook.txt")

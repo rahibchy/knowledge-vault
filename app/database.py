@@ -67,3 +67,21 @@ def get_all_documents() -> list[tuple]:
     connection.close()
 
     return documents
+
+
+def document_exists(filepath: str) -> bool:
+    """True if a document with this path has already been imported."""
+    connection = sqlite3.connect(DATABASE_NAME)
+
+    cursor = connection.cursor()
+
+    cursor.execute(
+        "SELECT 1 FROM documents WHERE filepath = ? LIMIT 1",
+        (filepath,),
+    )
+
+    found = cursor.fetchone() is not None
+
+    connection.close()
+
+    return found

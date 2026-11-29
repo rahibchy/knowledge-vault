@@ -17,7 +17,9 @@ def start_chat() -> None:
             print("Please enter a question.")
             continue
 
-        answer = ask_knowledge_vault(question)
+        answer, sources = ask_knowledge_vault(question)
 
         print("\nAI:")
         print(answer)
+        if sources:
+            print("\nSources: " + ", ".join(sources))

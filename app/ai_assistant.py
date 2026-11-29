@@ -1,6 +1,10 @@
+from functools import lru_cache
+
 from langchain_ollama import OllamaLLM
 from vector_store import create_retriever
 
+
+@lru_cache(maxsize=1)
 def create_ai_model() -> OllamaLLM:
     model = OllamaLLM(
         model="llama3.2"
@@ -8,10 +12,17 @@ def create_ai_model() -> OllamaLLM:
 
     return model
 
-def ask_knowledge_vault(question: str) -> str:
+@lru_cache(maxsize=1)
+def get_retriever():
+    """Load the embedding model and vector store once per session, not once per question."""
+    return create_retriever()
+
+
+def ask_knowledge_vault(question: str) -> tuple[str, list[str]]:
+    """Answer a question from the stored documents. Returns the answer and the source filenames."""
     model = create_ai_model()
 
-    retriever = create_retriever()
+    retriever = get_retriever()
 
     documents = retriever.invoke(question)
 
@@ -36,4 +47,6 @@ Answer:
 
     response = model.invoke(prompt)
 
-    return response
+    sources = sorted({document.metadata.get("source", "unknown") for document in documents})
+
+    return response, sources

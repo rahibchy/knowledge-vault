@@ -25,21 +25,28 @@ def create_text_splitter() -> RecursiveCharacterTextSplitter:
         chunk_overlap=50,
     )
 
-def add_documents_to_vector_store(
+def build_chunks(
     texts: list[str],
-) -> None:
-    vector_store = create_vector_store()
-
+    sources: list[str],
+) -> list[LangChainDocument]:
+    """Split each text into chunks that remember which document they came from."""
     splitter = create_text_splitter()
 
     documents = [
-        LangChainDocument(page_content=text)
-        for text in texts
+        LangChainDocument(page_content=text, metadata={"source": source})
+        for text, source in zip(texts, sources)
     ]
 
-    chunks = splitter.split_documents(documents)
+    return splitter.split_documents(documents)
 
-    vector_store.add_documents(chunks)
+
+def add_documents_to_vector_store(
+    texts: list[str],
+    sources: list[str],
+) -> None:
+    vector_store = create_vector_store()
+
+    vector_store.add_documents(build_chunks(texts, sources))
 
 def create_retriever():
     vector_store = create_vector_store()
