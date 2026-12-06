@@ -1,5 +1,15 @@
+# Python
 .venv/
+venv/
 __pycache__/
 *.pyc
+.pytest_cache/
+
+# Your vault: documents, vectors and settings stay on your machine
+data/
+.env
+.streamlit/secrets.toml
+
+# Created by version 1
 knowledge_vault.db
 vector_db/

@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Lumen Desk Trust Center: Security and Compliance</title>
+<style>body{font-family:sans-serif;max-width:760px;margin:auto}</style>
+<script>console.log("analytics would load here");</script>
+</head>
+<body>
+<nav><a href="/">Home</a> | <a href="/pricing">Pricing</a> | <a href="/trust">Trust Center</a></nav>
+<main>
+<h1>Security and Compliance</h1>
+<p><em>Sample document. Lumen Desk is a fictional company created for this demo.</em></p>
+
+<h2>Certifications</h2>
+<p>Lumen Desk holds a SOC 2 Type II report, audited every year by an independent firm. The latest report covers the period ending 31 August 2026 and is available under NDA from your account manager. We are also certified to ISO/IEC 27001:2022.</p>
+<p>Lumen Desk is not HIPAA compliant and does not sign Business Associate Agreements. Do not store protected health information in tickets.</p>
+
+<h2>Where your data is stored</h2>
+<p>Customer data is hosted on Amazon Web Services. By default, workspaces are hosted in the US (us-east-1, Virginia). Customers on the Growth and Enterprise plans can choose EU data residency, hosted in eu-west-1 (Ireland). Data residency must be chosen when the workspace is created; moving an existing workspace takes a scheduled migration of up to 48 hours.</p>
+
+<h2>Encryption</h2>
+<ul>
+<li>Data at rest is encrypted with AES-256.</li>
+<li>Data in transit uses TLS 1.2 or higher.</li>
+<li>Enterprise customers can bring their own encryption key (BYOK) through AWS KMS.</li>
+</ul>
+
+<h2>Access control</h2>
+<p>SAML single sign-on (Okta, Microsoft Entra ID, Google) and SCIM provisioning are available on the Enterprise plan. Two-factor authentication is available on all plans and can be enforced by admins on Growth and Enterprise. Lumen Desk staff can only access a customer workspace when the customer grants temporary support access, which expires after 7 days.</p>
+
+<h2>Backups and recovery</h2>
+<p>Databases are backed up every 6 hours and backups are kept for 35 days. Our recovery point objective (RPO) is 6 hours and our recovery time objective (RTO) is 4 hours. Disaster recovery is tested twice a year.</p>
+
+<h2>Testing and monitoring</h2>
+<p>An independent penetration test is carried out every year, and a summary letter is available on request. We run a public bug bounty program. Production systems are monitored 24/7 by the on-call engineering team.</p>
+
+<h2>Incident response</h2>
+<p>If we confirm a security breach affecting your data, we notify the account owner within 72 hours, as required by GDPR, and publish updates on the status page.</p>
+
+<h2>Sub-processors</h2>
+<table>
+<tr><th>Sub-processor</th><th>Purpose</th><th>Location</th></tr>
+<tr><td>Amazon Web Services</td><td>Hosting and storage</td><td>US or EU</td></tr>
+<tr><td>Postmark</td><td>Sending email notifications</td><td>US</td></tr>
+<tr><td>Stripe</td><td>Payment processing</td><td>US</td></tr>
+<tr><td>OpenAI</td><td>AI Reply Assist add-on only, with zero data retention</td><td>US</td></tr>
+</table>
+</main>
+<footer>&copy; 2026 Lumen Desk (fictional). Contact security@lumendesk.example</footer>
+</body>
+</html>

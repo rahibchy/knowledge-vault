@@ -1,0 +1,195 @@
+"""Turn files into text sections that remember where they came from (page, slide, heading, row)."""
+
+import csv
+import io
+import re
+from dataclasses import dataclass, field
+from pathlib import PurePath
+
+
+@dataclass
+class Section:
+    text: str
+    metadata: dict = field(default_factory=dict)
+
+
+def _decode(data: bytes) -> str:
+    for encoding in ("utf-8-sig", "cp1252"):
+        try:
+            return data.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return data.decode("utf-8", errors="replace")
+
+
+def load_txt(data: bytes) -> list[Section]:
+    return [Section(_decode(data))]
+
+
+def load_markdown(data: bytes) -> list[Section]:
+    """One section per heading, so answers can cite e.g. 'pricing.md > Enterprise plan'."""
+    sections: list[Section] = []
+    heading, lines = None, []
+
+    def flush():
+        text = "\n".join(lines).strip()
+        if text:
+            sections.append(Section(text, {"section": heading} if heading else {}))
+
+    for line in _decode(data).splitlines():
+        match = re.match(r"^#{1,6}\s+(.*)", line)
+        if match:
+            flush()
+            heading, lines = match.group(1).strip(), [line]
+        else:
+            lines.append(line)
+    flush()
+    return sections
+
+
+def load_pdf(data: bytes) -> list[Section]:
+    from pypdf import PdfReader
+
+    reader = PdfReader(io.BytesIO(data))
+    return [
+        Section(_unwrap(page.extract_text() or ""), {"page": number})
+        for number, page in enumerate(reader.pages, start=1)
+    ]
+
+
+def _unwrap(text: str) -> str:
+    """PDFs break lines at the page edge. Re-join them, but keep breaks before list items and after sentences."""
+    return re.sub(r"(?<![.:;!?])\n(?!\s*(?:[-•*]|\d+[.)]))", " ", text)
+
+
+def load_docx(data: bytes) -> list[Section]:
+    """Paragraphs grouped under their headings; tables become 'header: value' lines."""
+    from docx import Document
+
+    document = Document(io.BytesIO(data))
+    sections: list[Section] = []
+    heading, lines = None, []
+
+    def flush():
+        text = "\n".join(lines).strip()
+        if text:
+            sections.append(Section(text, {"section": heading} if heading else {}))
+
+    body = document.element.body
+    paragraphs = {p._p: p for p in document.paragraphs}
+    tables = {t._tbl: t for t in document.tables}
+
+    for child in body.iterchildren():
+        if child in paragraphs:
+            paragraph = paragraphs[child]
+            text = paragraph.text.strip()
+            if not text:
+                continue
+            if paragraph.style is not None and paragraph.style.name.lower().startswith(("heading", "title")):
+                flush()
+                heading, lines = text, [text]
+            else:
+                lines.append(text)
+        elif child in tables:
+            lines.extend(_table_lines([[cell.text.strip() for cell in row.cells] for row in tables[child].rows]))
+    flush()
+    return sections
+
+
+def load_pptx(data: bytes) -> list[Section]:
+    from pptx import Presentation
+
+    presentation = Presentation(io.BytesIO(data))
+    sections = []
+    for number, slide in enumerate(presentation.slides, start=1):
+        parts = []
+        for shape in slide.shapes:
+            if shape.has_text_frame:
+                parts.append(shape.text_frame.text)
+            if getattr(shape, "has_table", False) and shape.has_table:
+                parts.extend(_table_lines([[c.text for c in row.cells] for row in shape.table.rows]))
+        if slide.has_notes_slide:
+            parts.append(slide.notes_slide.notes_text_frame.text)
+        sections.append(Section("\n".join(p for p in parts if p.strip()), {"slide": number}))
+    return sections
+
+
+def load_html(data: bytes) -> list[Section]:
+    """Visible text only (no scripts, styles or navigation), split by heading."""
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(_decode(data), "html.parser")
+    for tag in soup(["script", "style", "nav", "header", "footer", "noscript", "svg"]):
+        tag.decompose()
+
+    sections: list[Section] = []
+    heading, lines = None, []
+
+    def flush():
+        text = "\n".join(lines).strip()
+        if text:
+            sections.append(Section(text, {"section": heading} if heading else {}))
+
+    for element in (soup.body or soup).find_all(["h1", "h2", "h3", "h4", "p", "li", "tr", "pre", "blockquote", "dt", "dd"]):
+        if element.find_parent(["p", "li", "tr", "pre", "blockquote", "dd"]):
+            continue  # already counted as part of its parent
+        if element.name == "tr":
+            text = " | ".join(" ".join(c.get_text(" ", strip=True).split()) for c in element.find_all(["td", "th"]))
+        else:
+            text = " ".join(element.get_text(" ", strip=True).split())
+        if not text:
+            continue
+        if element.name in {"h1", "h2", "h3", "h4"}:
+            flush()
+            heading, lines = text, [text]
+        else:
+            lines.append(text)
+    flush()
+    return sections
+
+
+def load_csv(data: bytes) -> list[Section]:
+    """Each row as 'column: value' text, so a question can match a single row; rows are cited by number."""
+    rows = list(csv.reader(io.StringIO(_decode(data))))
+    if not rows:
+        return []
+    header, body = rows[0], rows[1:]
+    return [
+        Section("; ".join(f"{h}: {v}" for h, v in zip(header, row) if v.strip()), {"row": number})
+        for number, row in enumerate(body, start=2)
+        if any(v.strip() for v in row)
+    ]
+
+
+def _table_lines(rows: list[list[str]]) -> list[str]:
+    if not rows:
+        return []
+    header, body = rows[0], rows[1:]
+    if not body:
+        return [" | ".join(header)]
+    return ["; ".join(f"{h}: {v}" for h, v in zip(header, row) if v) for row in body]
+
+
+LOADERS = {
+    ".txt": load_txt,
+    ".md": load_markdown,
+    ".markdown": load_markdown,
+    ".pdf": load_pdf,
+    ".docx": load_docx,
+    ".pptx": load_pptx,
+    ".html": load_html,
+    ".htm": load_html,
+    ".csv": load_csv,
+}
+
+SUPPORTED_EXTENSIONS = sorted(LOADERS)
+
+
+def load(filename: str, data: bytes) -> list[Section]:
+    suffix = PurePath(filename).suffix.lower()
+    loader = LOADERS.get(suffix)
+    if loader is None:
+        raise ValueError(
+            f"Unsupported file type '{suffix or filename}'. Supported: {', '.join(SUPPORTED_EXTENSIONS)}"
+        )
+    return [s for s in loader(data) if s.text.strip()]

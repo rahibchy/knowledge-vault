@@ -1,0 +1,9 @@
+[browser]
+gatherUsageStats = false   # keep the "nothing leaves your machine" promise
+
+[server]
+maxUploadSize = 50
+
+[theme]
+base = "light"
+primaryColor = "#2f5d8a"

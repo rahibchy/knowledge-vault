@@ -1,0 +1,30 @@
+Lumen Desk Refund and Cancellation Policy
+(Sample document. Lumen Desk is a fictional company created for this demo.)
+
+Effective date: 1 March 2026
+
+1. Monthly plans
+Monthly subscriptions can be cancelled at any time from Settings > Billing. Cancellation takes effect at the end of the current billing month. We do not refund partial months.
+
+2. Annual plans
+Annual subscriptions can be cancelled for a prorated refund within the first 60 days of the contract term. The refund covers the unused months, minus any discount that applied only because of the annual commitment. After 60 days, annual plans are not refundable, but you can turn off auto-renewal at any time.
+
+3. Renewal notice
+Annual plans renew automatically for another year. To avoid renewal, cancel at least 30 days before the renewal date. We email the account owner a renewal reminder 45 days before renewal.
+
+4. Downgrades
+Moving from Growth to Starter, or removing agents, takes effect at the next renewal date for annual plans. Features that are not in the new plan are switched off on that date.
+
+5. Service credits are separate
+Credits for missing the uptime commitment are covered by the Service Level Agreement, not by this refund policy. Service credits are applied to the next invoice and are never paid out in cash.
+
+6. Your data after cancellation
+After cancellation the workspace becomes read-only. You can export tickets, contacts and help center articles for 90 days. On day 91 the workspace and all its data are permanently deleted, including backups within the following 35 days.
+
+7. Failed payments
+If a payment fails we retry three times over 14 days. If all retries fail, the workspace is suspended (read-only) until the balance is paid. Suspended workspaces are deleted after 90 days.
+
+8. Exceptions
+Refunds outside this policy need written approval from the Head of Finance. Customer success managers cannot approve refunds.
+
+Contact: billing@lumendesk.example

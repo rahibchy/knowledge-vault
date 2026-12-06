@@ -1,0 +1,13 @@
+Integration,Category,Available on,Setup time,Notes
+Slack,Collaboration,All plans,5 minutes,Create tickets from messages and get notified of new tickets in a channel
+Microsoft Teams,Collaboration,All plans,10 minutes,Notifications and ticket creation from Teams chats
+Google Workspace,Email,All plans,5 minutes,Connect support mailboxes with OAuth instead of forwarding
+Microsoft 365,Email,All plans,10 minutes,Connect support mailboxes with OAuth instead of forwarding
+Jira,Engineering,Growth and Enterprise,15 minutes,Link tickets to Jira issues; ticket is updated when the issue is resolved
+HubSpot,CRM,Growth and Enterprise,15 minutes,Shows contact and deal data next to the ticket; syncs ticket activity to the contact timeline
+Salesforce,CRM,Enterprise only,2 to 4 hours with a solutions engineer,Two-way sync of accounts and cases; requires Salesforce Enterprise edition or higher
+Shopify,E-commerce,All plans,10 minutes,Shows orders next to the ticket; agents can refund or cancel orders without leaving Lumen Desk
+Stripe,Billing,Growth and Enterprise,10 minutes,Shows subscriptions and invoices for the customer who opened the ticket
+WhatsApp Business,Messaging,Growth and Enterprise,1 to 3 days for Meta approval,Messaging fees are passed through at cost
+Zapier,Automation,All plans,Varies,Connect to 6000 or more apps without code
+Okta,Identity,Enterprise only,1 hour,SAML single sign-on and automatic user provisioning (SCIM)

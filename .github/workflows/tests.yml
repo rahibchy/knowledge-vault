@@ -7,12 +7,21 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        python-version: ["3.11", "3.12", "3.13"]
+        include:
+          - os: windows-latest
+            python-version: "3.12"
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.13"
-      # The tests need only the lightweight packages, not the embedding model or Ollama
-      - run: pip install langchain-core==1.9.1 langchain-text-splitters==1.2.0 langchain-chroma==1.2.0 chromadb==1.5.9 pypdf==6.14.2 pytest==9.2.0
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      # Tests use a fake embedding model and a fake LLM: no downloads, no network, no Ollama.
       - run: pytest -q
