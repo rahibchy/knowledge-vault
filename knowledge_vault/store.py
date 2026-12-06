@@ -1,5 +1,6 @@
 """Chunking, embeddings and the Chroma vector store."""
 
+import importlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -17,10 +18,32 @@ class Embedder(Protocol):
     def __call__(self, texts: list[str]) -> list[list[float]]: ...
 
 
+VC_REDIST_URL = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
+
+
+class SetupError(RuntimeError):
+    """Something on this machine is missing. The message says how to fix it."""
+
+
+def require_native_libraries(importer=importlib.import_module) -> None:
+    """Chroma and ONNX Runtime ship compiled code. Turn a cryptic import failure into an instruction."""
+    for module in ("onnxruntime", "chromadb"):
+        try:
+            importer(module)
+        except ImportError as error:
+            if "DLL load failed" in str(error):
+                raise SetupError(
+                    "Windows is missing the Microsoft Visual C++ Redistributable, which the embedding engine needs. "
+                    f"Install it from {VC_REDIST_URL} and start KnowledgeVault again."
+                ) from error
+            raise SetupError(f"A required package is missing ({error}). Run: pip install -r requirements.txt") from error
+
+
 class MiniLMEmbedder:
     """all-MiniLM-L6-v2 through ONNX Runtime (bundled with Chroma): no PyTorch, about 80 MB downloaded once."""
 
     def __init__(self):
+        require_native_libraries()
         from chromadb.utils.embedding_functions import ONNXMiniLM_L6_V2
 
         self._model = ONNXMiniLM_L6_V2()
@@ -70,6 +93,7 @@ def embedding_text(chunk: Chunk) -> str:
 
 class VectorStore:
     def __init__(self, path: Path, embedder: Embedder):
+        require_native_libraries()
         import chromadb
 
         path.mkdir(parents=True, exist_ok=True)

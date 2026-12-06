@@ -40,7 +40,12 @@ class Settings:
 
 
 def api_key_from_env(provider: str) -> str:
-    return os.getenv("KV_LLM_API_KEY") or os.getenv(_KEY_ENV.get(provider, ""), "")
+    """The key for this provider only. KV_LLM_API_KEY belongs to KV_LLM_PROVIDER and is never sent anywhere else,
+    so switching provider (or typing a custom URL) can't leak one provider's key to another."""
+    if provider == os.getenv("KV_LLM_PROVIDER", "ollama").lower() and os.getenv("KV_LLM_API_KEY"):
+        return os.environ["KV_LLM_API_KEY"]
+    variable = _KEY_ENV.get(provider)
+    return os.getenv(variable, "") if variable else ""
 
 
 def load_settings() -> Settings:

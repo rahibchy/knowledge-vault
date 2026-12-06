@@ -74,7 +74,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Could not list models: {error}")
             return 1
 
-    vault = Vault(replace(settings, model=model))
+    from .store import SetupError
+
+    try:
+        vault = Vault(replace(settings, model=model))
+    except SetupError as error:
+        print(f"Setup problem: {error}")
+        return 2
 
     if args.command in {"add", "samples"}:
         results = vault.add_files(args.files) if args.command == "add" else vault.add_samples()

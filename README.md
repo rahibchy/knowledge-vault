@@ -24,13 +24,24 @@ Ask questions about your own documents and get answers that cite the exact passa
 
 Requirements: Python 3.11 to 3.13. On Windows, the [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist) (already installed on most PCs).
 
-```bash
+Windows (PowerShell or Command Prompt):
+
+```powershell
 git clone https://github.com/rahibchy/knowledge-vault.git
 cd knowledge-vault
 python -m venv .venv
-.venv\Scripts\activate          # macOS / Linux: source .venv/bin/activate
-pip install -r requirements.txt
-streamlit run app.py
+.venv\Scripts\python -m pip install -r requirements.txt
+.venv\Scripts\python -m streamlit run app.py
+```
+
+macOS / Linux:
+
+```bash
+git clone https://github.com/rahibchy/knowledge-vault.git
+cd knowledge-vault
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m streamlit run app.py
 ```
 
 The app opens in your browser. Click **Load sample documents** and try one of the example questions. The first run downloads the embedding model (about 80 MB).
@@ -47,6 +58,8 @@ The app opens in your browser. Click **Load sample documents** and try one of th
 To set a default, copy `.env.example` to `.env` and edit it.
 
 ### Command line
+
+Run these with the virtual environment's Python (`.venv\Scripts\python` on Windows, `.venv/bin/python` elsewhere), or activate the environment first.
 
 ```bash
 python -m knowledge_vault samples                       # add the sample documents
@@ -94,7 +107,7 @@ question
   -> only passages the answer cites are shown as sources
 ```
 
-**Retrieval check.** On ten test questions over the sample documents, the right document was the top result for 8 and in the top five (what the model sees) for all 10. Off-topic questions ("Who won the 2022 World Cup?") scored at most 0.15 similarity, against at least 0.50 for real ones, which is why the cutoff sits at 0.30. This is a small hand-made check, not a benchmark. The two misses were exact-term questions ("P1", "Salesforce"), which keyword search would catch (see next steps).
+**Retrieval check.** On ten test questions over the sample documents, the right document was the top result for 8 and in the top five (what the model sees) for all 10. Off-topic questions ("Who won the 2022 World Cup?") scored at most 0.154 similarity, against at least 0.501 for the best passage on real ones, which is why the cutoff sits at 0.30. This is a small hand-made check, not a benchmark. The two misses were exact-term questions ("P1", "Salesforce"), which keyword search would catch (see next steps). Reproduce it with `python scripts/retrieval_check.py`; no language model is needed.
 
 ## Tests
 
@@ -103,7 +116,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-42 tests cover every file format, duplicate detection, failed-import recovery, deletes, citation parsing, refusals, the provider settings, the Claude adapter, and the command line. They use a fake embedding model and a fake language model, so they run offline in seconds. CI runs them on Linux (Python 3.11, 3.12, 3.13) and Windows.
+45 tests cover every file format, duplicate detection, failed-import recovery, deletes, citation parsing, refusals, the provider settings, API key handling, setup errors, the Claude adapter, and the command line. They use a fake embedding model and a fake language model, so they run offline in seconds. CI runs them on Linux (Python 3.11, 3.12, 3.13) and Windows.
 
 ## Project structure
 
@@ -120,6 +133,7 @@ knowledge_vault/
   __main__.py            command line
 samples/                 fictional company documents in seven formats
 scripts/build_samples.py builds the PDF, Word and PowerPoint samples
+scripts/retrieval_check.py measures whether search finds the right sample document
 tests/                   pytest suite
 ```
 

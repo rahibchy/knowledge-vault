@@ -9,6 +9,7 @@ from knowledge_vault import rag
 from knowledge_vault.config import api_key_from_env
 from knowledge_vault.llm import LLM, PROVIDERS, ModelConfig, Status
 from knowledge_vault.loaders import SUPPORTED_EXTENSIONS
+from knowledge_vault.store import SetupError
 from knowledge_vault.vault import Vault
 
 st.set_page_config(page_title="KnowledgeVault", page_icon=":material/menu_book:", layout="wide")
@@ -50,7 +51,11 @@ def check_model(config: ModelConfig) -> Status:
     return LLM(config).status()
 
 
-vault = get_vault()
+try:
+    vault = get_vault()
+except SetupError as error:
+    st.error(str(error), icon=":material/build:")
+    st.stop()
 demo = vault.settings.demo_mode
 default_model = vault.settings.model
 
@@ -97,6 +102,10 @@ def choose_model() -> ModelConfig:
     preferred = default_model.model if is_default else spec.default_model
     if f"{preferred}:latest" in models:
         preferred = f"{preferred}:latest"  # same model; don't list it twice
+    elif models and preferred not in models and not spec.local:
+        # A hosted provider's live list wins over our built-in suggestion, which may be retired.
+        # (Local providers keep it, so the status can say e.g. "ollama pull llama3.2".)
+        preferred = ""
     choices = list(dict.fromkeys(([preferred] if preferred else []) + models))
     model = st.selectbox(
         "Model", choices, index=0 if choices else None, key=f"model-{provider}", accept_new_options=True,

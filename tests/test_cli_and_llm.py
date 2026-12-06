@@ -130,3 +130,41 @@ def test_claude_models_without_fallback_use_the_plain_endpoint():
 def test_claude_refusal_is_reported():
     text = claude("claude-opus-5-5", FakeAnthropic(stop_reason="refusal")).complete("prompt")
     assert text.endswith("(The model declined to answer this question.)")
+
+
+# --- keys never cross providers -------------------------------------------------------------------
+
+def test_generic_key_only_goes_to_the_configured_provider(monkeypatch):
+    from knowledge_vault.config import api_key_from_env
+
+    monkeypatch.setenv("KV_LLM_PROVIDER", "groq")
+    monkeypatch.setenv("KV_LLM_API_KEY", "groq-key")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "openai-key")
+
+    assert api_key_from_env("groq") == "groq-key"
+    assert api_key_from_env("anthropic") == ""          # not the Groq key
+    assert api_key_from_env("openai") == "openai-key"   # its own variable
+    assert api_key_from_env("custom") == ""             # never sent to a typed-in URL
+
+
+# --- missing native libraries give an instruction, not a traceback --------------------------------
+
+def test_missing_visual_cpp_runtime_is_explained():
+    from knowledge_vault.store import SetupError, require_native_libraries
+
+    def importer(name):
+        raise ImportError("DLL load failed while importing onnxruntime_pybind11_state: The specified module could not be found.")
+
+    with pytest.raises(SetupError, match=r"Visual C\+\+ Redistributable"):
+        require_native_libraries(importer)
+
+
+def test_missing_package_is_explained(monkeypatch):
+    import sys
+
+    from knowledge_vault.store import SetupError, require_native_libraries
+
+    monkeypatch.setitem(sys.modules, "chromadb", None)
+    with pytest.raises(SetupError, match="pip install -r requirements.txt"):
+        require_native_libraries()
