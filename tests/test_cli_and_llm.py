@@ -63,6 +63,9 @@ def test_status(config, ready, says):
 
 
 def test_local_model_must_be_installed(monkeypatch):
+    import knowledge_vault.llm as llm_module
+
+    monkeypatch.setattr(llm_module, "_probe", lambda url: None)
     monkeypatch.setattr(LLM, "list_models", lambda self: ["llama3.2:latest", "mistral:7b"])
 
     assert LLM(ModelConfig("ollama", "llama3.2")).status().ready          # bare name means :latest

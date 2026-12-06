@@ -42,6 +42,17 @@ PROVIDERS: dict[str, Provider] = {
 _CLAUDE_FALLBACK_MODELS = {"claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"}
 
 
+def _probe(url: str, timeout: float = 0.5) -> None:
+    """Raise quickly if nothing listens at a local URL. (On Windows a refused connection otherwise waits for the full timeout.)"""
+    import socket
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(url)
+    host = "127.0.0.1" if parts.hostname in (None, "localhost") else parts.hostname
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    socket.create_connection((host, port), timeout=timeout).close()
+
+
 @dataclass(frozen=True)
 class ModelConfig:
     provider: str
@@ -86,6 +97,7 @@ class LLM:
             return Status(False, f"{spec.label} needs an API key" + (f" ({spec.key_url})." if spec.key_url else "."))
         if spec.local:
             try:
+                _probe(c.url)
                 models = self.list_models()
             except Exception:
                 hint = ("Install it from https://ollama.com and start it" if c.provider == "ollama"
@@ -102,24 +114,29 @@ class LLM:
         return Status(True, f"Using {self.label}")
 
     def list_models(self) -> list[str]:
-        """Model ids the provider offers (raises if it can't be reached)."""
+        """Model ids the provider offers (raises if it can't be reached). Fails fast: no retries, short timeout."""
         if self.config.spec.kind == "anthropic":
-            return sorted((m.id for m in self._anthropic().models.list()), reverse=True)
-        return sorted(m.id for m in self._openai().models.list())
+            return sorted((m.id for m in self._anthropic(quick=True).models.list()), reverse=True)
+        return sorted(m.id for m in self._openai(quick=True).models.list())
 
     # --- clients --------------------------------------------------------------------------------
 
-    def _openai(self):
-        if self._client is None:
-            from openai import OpenAI
+    def _openai(self, quick: bool = False):
+        from openai import OpenAI
 
-            self._client = OpenAI(base_url=self.config.url, api_key=self.config.api_key or "not-needed", timeout=120)
+        key = self.config.api_key or "not-needed"
+        if quick:  # health checks and model lists: answer in seconds, don't retry
+            return OpenAI(base_url=self.config.url, api_key=key, timeout=5 if self.config.spec.local else 10, max_retries=0)
+        if self._client is None:
+            self._client = OpenAI(base_url=self.config.url, api_key=key, timeout=120)
         return self._client
 
-    def _anthropic(self):
-        if self._client is None:
-            import anthropic
+    def _anthropic(self, quick: bool = False):
+        import anthropic
 
+        if quick:
+            return anthropic.Anthropic(api_key=self.config.api_key, timeout=10, max_retries=0)
+        if self._client is None:
             self._client = anthropic.Anthropic(api_key=self.config.api_key, timeout=120)
         return self._client
 
