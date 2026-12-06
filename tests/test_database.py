@@ -1,15 +1,12 @@
 import sqlite3
+from datetime import datetime
 
 import database
+from models import Document
 
 
-def test_database_creation(tmp_path, monkeypatch):
-    db = tmp_path / "vault.db"
-    monkeypatch.setattr(database, "DATABASE_NAME", db)
-
-    database.create_database()
-
-    connection = sqlite3.connect(db)
+def test_database_creation(vault):
+    connection = sqlite3.connect(database.DATABASE_NAME)
     result = connection.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='documents'"
     ).fetchone()
@@ -18,14 +15,24 @@ def test_database_creation(tmp_path, monkeypatch):
     assert result is not None
 
 
-def test_document_exists_detects_reimport(tmp_path, monkeypatch):
-    from datetime import datetime
+def test_document_exists_matches_on_content_not_path(vault):
+    assert not database.document_exists("abc123")
+    database.save_document(Document(None, "handbook.txt", "/docs/handbook.txt", "text", datetime.now(), "abc123"))
+    assert database.document_exists("abc123")
 
-    from models import Document
 
-    monkeypatch.setattr(database, "DATABASE_NAME", tmp_path / "vault.db")
+def test_old_database_is_upgraded(tmp_path, monkeypatch):
+    db = tmp_path / "old.db"
+    connection = sqlite3.connect(db)
+    connection.execute(
+        "CREATE TABLE documents (id INTEGER PRIMARY KEY AUTOINCREMENT, filename TEXT NOT NULL, "
+        "filepath TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL)"
+    )
+    connection.commit()
+    connection.close()
+    monkeypatch.setattr(database, "DATABASE_NAME", db)
+
     database.create_database()
 
-    assert not database.document_exists("docs/handbook.txt")
-    database.save_document(Document(None, "handbook.txt", "docs/handbook.txt", "text", datetime.now()))
-    assert database.document_exists("docs/handbook.txt")
+    database.save_document(Document(None, "a.txt", "/a.txt", "text", datetime.now(), "hash1"))
+    assert database.document_exists("hash1")

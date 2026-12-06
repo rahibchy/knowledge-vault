@@ -17,9 +17,15 @@ def start_chat() -> None:
             print("Please enter a question.")
             continue
 
-        answer, sources = ask_knowledge_vault(question)
+        answer = ask_knowledge_vault(question)
 
         print("\nAI:")
-        print(answer)
-        if sources:
-            print("\nSources: " + ", ".join(sources))
+        print(answer.text)
+
+        if answer.cited:
+            print("\nSources:")
+            for passage in answer.cited:
+                print(f"  [{passage.number}] {passage.label}")
+        elif answer.retrieved:
+            # The model answered without citing; show what it was given, without calling it a source.
+            print("\nRetrieved context (not cited): " + ", ".join(sorted({p.label for p in answer.retrieved})))

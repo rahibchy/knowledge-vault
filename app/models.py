@@ -9,3 +9,4 @@ class Document:
     filepath: str
     content: str
     created_at: datetime
+    content_hash: str | None = None
