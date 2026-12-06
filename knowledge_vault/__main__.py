@@ -36,7 +36,7 @@ def _print_answer(vault, question: str) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m knowledge_vault", description=__doc__)
     parser.add_argument("--provider", choices=list(PROVIDERS), help="language model provider (default: KV_LLM_PROVIDER or ollama)")
-    parser.add_argument("--model", help="model name, e.g. llama3.2, claude-opus-5-5, gpt-4.1-mini")
+    parser.add_argument("--model", help="model name, e.g. gemma3:4b, claude-opus-5-5, gpt-4.1-mini")
     parser.add_argument("--base-url", help="API base URL (for 'custom' or a non-default local port)")
     commands = parser.add_subparsers(dest="command", required=True)
 

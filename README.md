@@ -50,7 +50,7 @@ The app opens in your browser. Click **Try the sample documents**, then pick one
 
 | Option | Setup |
 |---|---|
-| Ollama (default, fully local) | Install [Ollama](https://ollama.com), then `ollama pull llama3.2`. Any model you pull shows up in the list. |
+| Ollama (default, fully local) | Install [Ollama](https://ollama.com), then `ollama pull gemma3:4b` (about 3 GB; runs on a laptop CPU). Any model you pull shows up in the list. |
 | LM Studio (local) | Start its local server; loaded models show up in the list. |
 | Claude, OpenAI, Gemini, Groq, OpenRouter | Paste an API key in Model settings (kept for that browser session only), or put it in `.env`. |
 | Anything else OpenAI-compatible | Choose *Other OpenAI-compatible API* and enter its base URL. |

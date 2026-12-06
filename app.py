@@ -128,7 +128,7 @@ def choose_model() -> ModelConfig:
         preferred = f"{preferred}:latest"  # same model; don't list it twice
     elif models and preferred not in models and not spec.local:
         # A hosted provider's live list wins over our built-in suggestion, which may be retired.
-        # (Local providers keep it, so the status can say e.g. "ollama pull llama3.2".)
+        # (Local providers keep it, so the status can say e.g. "ollama pull gemma3:4b".)
         preferred = ""
     choices = list(dict.fromkeys(([preferred] if preferred else []) + models))
     model = st.selectbox(

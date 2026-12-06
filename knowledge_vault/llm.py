@@ -23,7 +23,7 @@ class Provider:
 
 
 PROVIDERS: dict[str, Provider] = {
-    "ollama": Provider("Ollama (local)", "openai", "http://localhost:11434/v1", "llama3.2", False, local=True),
+    "ollama": Provider("Ollama (local)", "openai", "http://localhost:11434/v1", "gemma3:4b", False, local=True),
     "lmstudio": Provider("LM Studio (local)", "openai", "http://localhost:1234/v1", "", False, local=True),
     "anthropic": Provider("Anthropic (Claude)", "anthropic", "https://api.anthropic.com", "claude-opus-5-5", True,
                           key_url="https://console.anthropic.com"),
