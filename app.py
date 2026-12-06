@@ -10,9 +10,9 @@ from knowledge_vault.config import api_key_from_env
 from knowledge_vault.llm import LLM, PROVIDERS, ModelConfig, Status
 from knowledge_vault.loaders import SUPPORTED_EXTENSIONS
 from knowledge_vault.store import SetupError
-from knowledge_vault.vault import Vault
+from knowledge_vault.vault import SAMPLES_DIR, Vault
 
-st.set_page_config(page_title="KnowledgeVault", page_icon=":material/menu_book:", layout="wide")
+st.set_page_config(page_title="KnowledgeVault", page_icon=":material/menu_book:", layout="centered")
 
 EXAMPLE_QUESTIONS = [
     "Who can approve a 25% discount?",
@@ -21,6 +21,9 @@ EXAMPLE_QUESTIONS = [
     "Where is EU customer data stored?",
     "What was net revenue retention in Q3?",
 ]
+SAMPLE_FILES = {p.name for p in SAMPLES_DIR.iterdir()} if SAMPLES_DIR.is_dir() else set()
+FORMATS = "PDF, Word, PowerPoint, HTML, Markdown, CSV and text files"
+AVATARS = {"user": ":material/person:", "assistant": ":material/menu_book:"}
 
 FILE_ICONS = {
     "pdf": ":material/picture_as_pdf:", "docx": ":material/description:", "pptx": ":material/slideshow:",
@@ -29,7 +32,7 @@ FILE_ICONS = {
 }
 
 
-@st.cache_resource(show_spinner="Loading the embedding model (first run downloads about 80 MB)...")
+@st.cache_resource(show_spinner="Loading the embedding model (the first run downloads about 80 MB)...")
 def get_vault() -> Vault:
     vault = Vault()
     if vault.settings.demo_mode and not vault.documents():
@@ -61,10 +64,29 @@ default_model = vault.settings.model
 
 st.session_state.setdefault("messages", [])
 st.session_state.setdefault("processed_uploads", set())
+st.session_state.setdefault("editing", False)
 
+
+# --- small helpers --------------------------------------------------------------------------------
+
+def md_escape(text: str) -> str:
+    """Show file names literally, even if they contain Markdown characters."""
+    return re.sub(r"([\\`*_\[\]<>#|~$])", r"\\\1", text)
+
+
+def highlight_citations(text: str) -> str:
+    """Show [1] and [1, 2] as small badges so citations stand out from the text."""
+    return re.sub(r"\[(\d+(?:\s*,\s*\d+)*)\]", r" :blue-badge[\1]", text)
+
+
+def match_strength(score: float) -> str:
+    return "strong match" if score >= 0.55 else "good match" if score >= 0.40 else "weak match"
+
+
+# --- model settings -------------------------------------------------------------------------------
 
 def choose_model() -> ModelConfig:
-    """Sidebar controls to plug in any provider and model. Keys typed here live only in this browser session."""
+    """Controls to plug in any provider and model. Keys typed here live only in this browser session."""
     # In the hosted demo, only hosted providers: the server can't reach a visitor's local model,
     # and arbitrary URLs would let visitors make the server call any address.
     options = [p for p in PROVIDERS if not demo or (not PROVIDERS[p].local and p != "custom")]
@@ -78,22 +100,24 @@ def choose_model() -> ModelConfig:
     spec = PROVIDERS.get(provider, PROVIDERS["custom"])
     is_default = provider == default_model.provider
 
-    base_url = default_model.base_url if is_default else ""
-    if spec.local or provider == "custom":
-        base_url = st.text_input(
-            "Base URL", value=base_url or spec.base_url, key=f"url-{provider}",
-            placeholder="https://your-endpoint/v1", help="Any server that speaks the OpenAI chat completions API",
-        ).strip()
-
     api_key = default_model.api_key if is_default else api_key_from_env(provider)
     if spec.needs_key or provider == "custom":
         typed = st.text_input(
             "API key", type="password", key=f"key-{provider}",
             placeholder="Using the key from your environment" if api_key else "Paste your API key",
-            help="Used only for this browser session. Never written to disk."
+            help="Kept for this browser session only. Never written to disk."
                  + (f" Get one at {spec.key_url}" if spec.key_url else ""),
         ).strip()
         api_key = typed or api_key
+
+    base_url = default_model.base_url if is_default else ""
+    if provider == "custom" or (spec.local and st.toggle(
+            "Use a different server address", key=f"custom-url-{provider}",
+            value=bool(base_url and base_url != spec.base_url))):
+        base_url = st.text_input(
+            "Server address", value=base_url or spec.base_url, key=f"url-{provider}",
+            placeholder="https://your-endpoint/v1", help="Any server that speaks the OpenAI chat completions API",
+        ).strip()
 
     models, error = ([], "")
     if (base_url or spec.base_url) and (api_key or not spec.needs_key):
@@ -109,170 +133,221 @@ def choose_model() -> ModelConfig:
     choices = list(dict.fromkeys(([preferred] if preferred else []) + models))
     model = st.selectbox(
         "Model", choices, index=0 if choices else None, key=f"model-{provider}", accept_new_options=True,
-        placeholder="Type a model name", help="Pick from the provider's models, or type any model name",
+        placeholder="Type a model name", help="Pick from the list, or type any model name the provider offers",
     ) or ""
-    if error:
-        st.caption(f":material/error: Couldn't list models: {error}")
-    elif models:
-        st.caption(f"{len(models)} models available")
 
-    return ModelConfig(provider, model, base_url, api_key)
-
-
-# --- rendering helpers ---------------------------------------------------------------------------
-
-def highlight_citations(text: str) -> str:
-    """Make [1], [2] stand out in the answer."""
-    return re.sub(r"\[(\d+(?:\s*,\s*\d+)*)\]", r"**[\1]**", text)
+    config = ModelConfig(provider, model, base_url, api_key)
+    status = check_model(config)
+    if status.ready:
+        st.success(status.message, icon=":material/check_circle:")
+        if error:  # e.g. a hosted provider rejected the key while listing models
+            st.caption(f":material/error: Couldn't load the model list: {error}")
+    else:
+        st.warning(status.message, icon=":material/warning:")  # already says how to fix it
+    return config
 
 
-def render_passages(passages: list[rag.Passage], heading: str) -> None:
-    if not passages:
-        return
-    st.caption(heading)
-    for p in passages:
-        with st.expander(f"[{p.number}]  {p.label}  ·  relevance {p.score:.2f}"):
+# --- documents ------------------------------------------------------------------------------------
+
+def upload_box(key: str, label_visibility: str = "visible") -> None:
+    uploads = st.file_uploader(
+        "Add documents", type=[ext.lstrip(".") for ext in SUPPORTED_EXTENSIONS], accept_multiple_files=True,
+        key=key, label_visibility=label_visibility, help=FORMATS,
+    )
+    for upload in uploads or []:
+        if upload.file_id in st.session_state.processed_uploads:
+            continue
+        with st.spinner(f"Reading {upload.name}..."):
+            result = vault.add_bytes(upload.name, upload.getvalue())
+        st.session_state.processed_uploads.add(upload.file_id)
+        icon = {"added": ":material/check_circle:", "duplicate": ":material/content_copy:"}.get(result.status)
+        if icon:
+            st.toast(f"{upload.name}: {result.message}", icon=icon)
+        else:
+            st.error(f"{upload.name}: {result.message}", icon=":material/error:")
+
+
+def load_samples() -> None:
+    with st.spinner("Indexing the sample documents..."):
+        results = vault.add_samples()
+    st.toast(f"Added {sum(r.status == 'added' for r in results)} sample documents.", icon=":material/check_circle:")
+
+
+def toggle_editing() -> None:
+    st.session_state.editing = not st.session_state.editing
+
+
+def document_list(documents) -> None:
+    editing = st.session_state.editing and not demo
+    box = st.container(height=380) if len(documents) > 9 else st.container()
+    for document in documents:
+        icon = FILE_ICONS.get(document.file_type, ":material/draft:")
+        line = (f"{icon} {md_escape(document.filename)}  \n"
+                f"<span style='font-size:0.75rem;opacity:0.6'>{document.chunks} passages</span>")
+        if not editing:
+            box.markdown(line, unsafe_allow_html=True)
+            continue
+        left, right = box.columns([6, 1], vertical_alignment="center")
+        left.markdown(line, unsafe_allow_html=True)
+        if right.button("", icon=":material/delete:", type="tertiary", key=f"del-{document.id}",
+                        help=f"Remove {document.filename}"):
+            vault.remove(document.id)
+            st.toast(f"Removed {document.filename}", icon=":material/delete:")
+            st.rerun()
+
+
+# --- answers --------------------------------------------------------------------------------------
+
+def render_passages(passages: list[rag.Passage], open_first: bool = False) -> None:
+    for i, p in enumerate(passages):
+        label = f"**[{p.number}]** {md_escape(p.label)} :gray[· {match_strength(p.score)}]"
+        with st.expander(label, expanded=open_first and i == 0):
             st.markdown(
                 f"<div style='white-space:pre-wrap;font-size:0.9rem'>{html.escape(p.text)}</div>",
                 unsafe_allow_html=True,
             )
 
 
+def render_search_only(passages: list[rag.Passage]) -> None:
+    st.markdown("**Best-matching passages**")
+    st.caption("No language model is connected, so here are the passages that match your question best. "
+               "Connect one under **Model settings** in the sidebar to get a written answer.")
+    render_passages(passages, open_first=True)
+
+
 def render_answer(message: dict) -> None:
+    if message.get("retrieval_only") and message.get("retrieved"):
+        if message.get("error"):
+            st.error(message["content"], icon=":material/error:")
+        render_search_only(message["retrieved"])
+        return
     st.markdown(highlight_citations(message["content"]))
-    if message.get("model"):
-        st.caption(f"Answered by {message['model']}")
     if message.get("cited"):
-        render_passages(message["cited"], "Sources cited in this answer")
+        st.caption("Sources")
+        render_passages(message["cited"])
     elif message.get("retrieved"):
-        heading = ("Most relevant passages" if message.get("retrieval_only")
-                   else "Passages the model was given (it did not cite a specific one)")
-        render_passages(message["retrieved"], heading)
+        st.caption("The model didn't cite a specific passage. It was given these:")
+        render_passages(message["retrieved"])
+    if message.get("model"):
+        st.caption(f":material/neurology: Answered by {message['model']}")
 
 
 def answer_question(question: str, llm: LLM, status: Status) -> dict:
+    """Answer in the open chat bubble and return the message to keep in the history."""
     if not status.ready:
         passages = vault.retrieve(question)
-        text = ("No language model is connected, so here are the passages that best match your question."
-                if passages else rag.NOT_FOUND)
-        st.markdown(text)
-        message = {"role": "assistant", "content": text, "retrieved": passages, "retrieval_only": True}
-        render_passages(passages, "Most relevant passages")
+        message = ({"role": "assistant", "content": "", "retrieved": passages, "retrieval_only": True}
+                   if passages else {"role": "assistant", "content": rag.NOT_FOUND})
+        render_answer(message)
         return message
 
     passages, tokens = vault.ask_stream(question, llm=llm)
     if tokens is None:
-        st.markdown(rag.NOT_FOUND)
-        return {"role": "assistant", "content": rag.NOT_FOUND}
+        message = {"role": "assistant", "content": rag.NOT_FOUND}
+        render_answer(message)
+        return message
 
     try:
         text = st.write_stream(tokens)
     except Exception as error:  # model went away mid-session, rate limit, bad key...
-        text = f"The language model returned an error: {error}"
-        st.error(text)
-        render_passages(passages, "Most relevant passages")
-        return {"role": "assistant", "content": text, "retrieved": passages, "retrieval_only": True}
+        message = {"role": "assistant", "content": f"The language model returned an error: {error}",
+                   "retrieved": passages, "retrieval_only": True, "error": True}
+        render_answer(message)
+        return message
 
     message = {"role": "assistant", "content": text, "cited": rag.cited(text, passages),
                "retrieved": [] if rag.is_refusal(text) else passages, "model": llm.label}
     if message["cited"]:
-        render_passages(message["cited"], "Sources cited in this answer")
+        st.caption("Sources")
+        render_passages(message["cited"])
     elif message["retrieved"]:
-        render_passages(passages, "Passages the model was given (it did not cite a specific one)")
+        st.caption("The model didn't cite a specific passage. It was given these:")
+        render_passages(message["retrieved"])
+    st.caption(f":material/neurology: Answered by {llm.label}")
     return message
 
 
-# --- sidebar: model status and documents ----------------------------------------------------------
+# --- sidebar: setup (model, documents) ------------------------------------------------------------
 
 with st.sidebar:
-    st.title(":material/menu_book: KnowledgeVault")
-    st.caption("Ask questions about your own documents. Every answer cites the exact passage it used.")
+    st.markdown("### :material/menu_book: KnowledgeVault")
+    st.caption("Answers from your own documents, with the source of every fact.")
 
-    with st.expander("Language model", icon=":material/neurology:",
-                     expanded=not check_model(default_model).ready):
-        model_config = choose_model()
-    llm = LLM(model_config)
-    status = check_model(model_config)
-
-    if status.ready:
-        st.success(status.message, icon=":material/check_circle:")
-    else:
-        st.warning(status.message, icon=":material/warning:")
-        st.caption("You can still add documents and search them; answers will show matching passages.")
-
-    if demo:
-        st.info("Demo mode: a fictional company's documents are preloaded. "
-                "Run it locally to use your own files.", icon=":material/info:")
-    else:
-        uploads = st.file_uploader(
-            "Add documents", type=[ext.lstrip(".") for ext in SUPPORTED_EXTENSIONS], accept_multiple_files=True
-        )
-        for upload in uploads or []:
-            if upload.file_id in st.session_state.processed_uploads:
-                continue
-            with st.spinner(f"Reading {upload.name}..."):
-                result = vault.add_bytes(upload.name, upload.getvalue())
-            st.session_state.processed_uploads.add(upload.file_id)
-            {"added": st.toast, "duplicate": st.toast}.get(result.status, st.error)(
-                f"{upload.name}: {result.message}"
-            )
+    st.caption("**LANGUAGE MODEL**")
+    with st.container(border=True):
+        summary = st.container()  # filled in after the settings below decide the model
+        with st.popover("Model settings", icon=":material/tune:", width="stretch"):
+            model_config = choose_model()
+        llm = LLM(model_config)
+        status = check_model(model_config)
+        with summary:
+            if status.ready:
+                st.badge("Connected", icon=":material/check:", color="green")
+                provider_label = PROVIDERS[model_config.provider].label if model_config.provider in PROVIDERS else ""
+                st.markdown(f"**{md_escape(model_config.model)}**  \n:gray[{provider_label}]")
+            else:
+                st.badge("Search only", icon=":material/search:", color="orange")
+                st.caption("Connect a model to get written answers. Until then you get the matching passages.")
 
     documents = vault.documents()
-    st.subheader(f"Documents ({len(documents)})")
+    st.space("small")
+    header, action = st.columns([3, 1], vertical_alignment="center")
+    header.caption(f"**DOCUMENTS · {len(documents)}**")
+    if documents and not demo:
+        action.button("Done" if st.session_state.editing else "Edit", type="tertiary",
+                      on_click=toggle_editing, key="edit-documents")
+    if demo:
+        st.info("Demo: a fictional company's documents are preloaded. Run it on your machine to use your own.",
+                icon=":material/info:")
+    elif documents:
+        upload_box("upload-sidebar", label_visibility="collapsed")
+    document_list(documents)
 
-    if not documents:
-        st.caption("Nothing here yet.")
-    if not demo and not documents and st.button("Load sample documents", icon=":material/library_add:", width="stretch",
-                              help="Eight documents from a fictional software company, in seven file formats"):
-        with st.spinner("Indexing sample documents..."):
-            results = vault.add_samples()
-        added = sum(r.status == "added" for r in results)
-        st.toast(f"Added {added} sample documents.")
-        st.rerun()
-
-    for document in documents:
-        left, right = st.columns([5, 1], vertical_alignment="center")
-        left.markdown(f"{FILE_ICONS.get(document.file_type, ':material/draft:')} {document.filename}  \n"
-                      f"<span style='font-size:0.75rem;opacity:0.7'>{document.chunks} passages</span>",
-                      unsafe_allow_html=True)
-        if not demo and right.button(":material/delete:", key=f"del-{document.id}", help=f"Remove {document.filename}"):
-            vault.remove(document.id)
-            st.rerun()
-
-    st.divider()
-    st.caption("Supported: " + " ".join(SUPPORTED_EXTENSIONS))
-    st.caption("[Source on GitHub](https://github.com/rahibchy/knowledge-vault)")
+    st.space("medium")
+    st.caption("[Source code on GitHub](https://github.com/rahibchy/knowledge-vault)")
 
 
-# --- main: chat -----------------------------------------------------------------------------------
+# --- main: ask ------------------------------------------------------------------------------------
 
-st.header("Ask your documents")
+title, clear = st.columns([4, 1], vertical_alignment="bottom")
+title.title("Ask your documents")
+if st.session_state.messages and clear.button("New chat", icon=":material/add_comment:", type="tertiary"):
+    st.session_state.messages = []
+    st.session_state.pop("example", None)
+    st.rerun()
+
+if documents:
+    answered_by = f"answers by **{md_escape(model_config.model)}**" if status.ready else "search only, no model connected"
+    st.caption(f"Searching {len(documents)} document{'s' * (len(documents) != 1)} · {answered_by}")
 
 if not documents:
-    st.info("Add documents in the sidebar, or load the sample documents to try it out.", icon=":material/upload_file:")
+    with st.container(border=True):
+        st.markdown("#### :material/upload_file: Start by adding documents")
+        st.markdown("Upload your own files, or try eight sample documents from a fictional software company.")
+        st.caption(f"Reads {FORMATS}.")
+        if st.button("Try the sample documents", type="primary", icon=":material/library_add:"):
+            load_samples()
+            st.rerun()
+        if not demo:
+            upload_box("upload-main")
 
 for message in st.session_state.messages:
-    with st.chat_message(message["role"]):
+    with st.chat_message(message["role"], avatar=AVATARS[message["role"]]):
         if message["role"] == "user":
             st.markdown(message["content"])
         else:
             render_answer(message)
 
 clicked = None
-if documents and not st.session_state.messages:
-    clicked = st.pills("Try one of these (they work on the sample documents):", EXAMPLE_QUESTIONS, key="example")
-
-if st.session_state.messages and st.sidebar.button("Clear conversation", icon=":material/restart_alt:", width="stretch"):
-    st.session_state.messages = []
-    st.session_state.pop("example", None)
-    st.rerun()
+if documents and not st.session_state.messages and SAMPLE_FILES & {d.filename for d in documents}:
+    clicked = st.pills("Try asking", EXAMPLE_QUESTIONS, key="example")
 
 question = st.chat_input("Ask a question about your documents", disabled=not documents) or clicked
 
 if question:
     st.session_state.messages.append({"role": "user", "content": question})
-    with st.chat_message("user"):
+    with st.chat_message("user", avatar=AVATARS["user"]):
         st.markdown(question)
-    with st.chat_message("assistant"):
+    with st.chat_message("assistant", avatar=AVATARS["assistant"]):
         st.session_state.messages.append(answer_question(question, llm, status))
     st.rerun()

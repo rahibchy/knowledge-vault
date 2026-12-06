@@ -15,7 +15,7 @@ Ask questions about your own documents and get answers that cite the exact passa
 - **Seven file formats:** PDF, Word (.docx), PowerPoint (.pptx), HTML, Markdown, CSV and plain text.
 - **Answers you can check:** every fact is tagged `[1]`, `[2]`, and each number opens the exact passage with its location: `service-level-agreement.pdf, page 2`, `q3-business-review.pptx, slide 2`, `sales-playbook.docx, Discount approval`, `integrations-catalog.csv, row 8`.
 - **No made-up answers:** when no passage is relevant, it says so without calling the model. Only passages the answer actually cites are listed as sources.
-- **Any model:** Ollama or LM Studio on your machine, or Claude, OpenAI, Gemini, Groq, OpenRouter, or any OpenAI-compatible endpoint. Switch in the sidebar, which lists each provider's live models, or with `--provider` / `--model` on the command line.
+- **Any model:** Ollama or LM Studio on your machine, or Claude, OpenAI, Gemini, Groq, OpenRouter, or any OpenAI-compatible endpoint. Switch under Model settings, which lists each provider's live models, or with `--provider` / `--model` on the command line.
 - **Works without a model:** with no model connected you can still add documents and search them; you get the best-matching passages instead of a written answer.
 - **Local-first:** documents, vectors and settings stay in `./data` on your machine. Chroma and Streamlit telemetry are turned off.
 - **Web app and command line** over the same core.
@@ -44,15 +44,15 @@ python3 -m venv .venv
 .venv/bin/python -m streamlit run app.py
 ```
 
-The app opens in your browser. Click **Load sample documents** and try one of the example questions. The first run downloads the embedding model (about 80 MB).
+The app opens in your browser. Click **Try the sample documents**, then pick one of the example questions. The first run downloads the embedding model (about 80 MB).
 
-**Pick a language model** in the sidebar under *Language model*:
+**Pick a language model** under **Model settings** in the sidebar. Until one is connected, the app runs in search-only mode and shows the best-matching passages:
 
 | Option | Setup |
 |---|---|
 | Ollama (default, fully local) | Install [Ollama](https://ollama.com), then `ollama pull llama3.2`. Any model you pull shows up in the list. |
 | LM Studio (local) | Start its local server; loaded models show up in the list. |
-| Claude, OpenAI, Gemini, Groq, OpenRouter | Paste an API key in the sidebar (kept for that browser session only), or put it in `.env`. |
+| Claude, OpenAI, Gemini, Groq, OpenRouter | Paste an API key in Model settings (kept for that browser session only), or put it in `.env`. |
 | Anything else OpenAI-compatible | Choose *Other OpenAI-compatible API* and enter its base URL. |
 
 To set a default, copy `.env.example` to `.env` and edit it.
