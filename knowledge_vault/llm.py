@@ -97,7 +97,6 @@ class LLM:
             return Status(False, f"{spec.label} needs an API key" + (f" ({spec.key_url})." if spec.key_url else "."))
         if spec.local:
             try:
-                _probe(c.url)
                 models = self.list_models()
             except Exception:
                 hint = ("Install it from https://ollama.com and start it" if c.provider == "ollama"
@@ -117,6 +116,8 @@ class LLM:
         """Model ids the provider offers (raises if it can't be reached). Fails fast: no retries, short timeout."""
         if self.config.spec.kind == "anthropic":
             return sorted((m.id for m in self._anthropic(quick=True).models.list()), reverse=True)
+        if self.config.spec.local:
+            _probe(self.config.url)
         return sorted(m.id for m in self._openai(quick=True).models.list())
 
     # --- clients --------------------------------------------------------------------------------
