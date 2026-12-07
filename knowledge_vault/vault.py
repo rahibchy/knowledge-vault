@@ -1,18 +1,30 @@
-"""The vault: one object the CLI and the web app both use."""
+"""The vault and its projects: the core the CLI and the web app both use.
+
+A Vault holds projects. Each project has its own folders, documents, search index, chats and settings, and a
+question asked in one project only ever searches that project.
+"""
 
 import hashlib
-from collections.abc import Iterator
+import re
+import shutil
+import uuid
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date
 from pathlib import Path, PurePath
 
-from . import loaders, rag
-from .catalog import Catalog, DocumentRecord
+from . import crawler, facts, loaders, rag, web
 from .config import Settings, load_settings
-from .llm import LLM
-from .store import Embedder, MiniLMEmbedder, VectorStore, build_chunks
+from .llm import LLM, ModelConfig
+from .storage import Database, DocumentRecord, FileRecord, FolderRecord, ProjectRecord, now
+from .store import CachedEmbedder, cosine, Embedder, MiniLMEmbedder, VectorStore, build_chunks, embedding_text, location
 
 SAMPLES_DIR = Path(__file__).resolve().parent.parent / "samples"
+SAMPLE_PROJECTS = {  # project name -> folder of sample documents
+    "Home (sample)": SAMPLES_DIR / "home",
+    "Lumen Desk (sample)": SAMPLES_DIR / "work",
+}
+CANDIDATES = 10  # passages each search method proposes before fusion
 
 
 @dataclass
@@ -24,28 +36,133 @@ class ImportResult:
 
 
 @dataclass
+class SyncReport:
+    added: list[str] = field(default_factory=list)
+    updated: list[str] = field(default_factory=list)
+    removed: list[str] = field(default_factory=list)
+    unchanged: int = 0
+    errors: list[tuple[str, str]] = field(default_factory=list)
+
+    def summary(self) -> str:
+        parts = [f"{len(self.added)} added", f"{len(self.updated)} updated", f"{len(self.removed)} removed"]
+        if self.errors:
+            parts.append(f"{len(self.errors)} could not be read")
+        return ", ".join(parts) + f", {self.unchanged} unchanged"
+
+
+@dataclass
 class Answer:
     text: str
     cited: list[rag.Passage] = field(default_factory=list)      # passages the answer cites with [n]
     retrieved: list[rag.Passage] = field(default_factory=list)  # everything the model was shown
 
 
+Progress = Callable[[int, int, str], None]  # (done, total, current file name)
+
+
 class Vault:
     def __init__(self, settings: Settings | None = None, embedder: Embedder | None = None, llm=None):
         self.settings = settings or load_settings()
-        self.catalog = Catalog(self.settings.data_dir / "catalog.db")
-        self.store = VectorStore(self.settings.data_dir / "vectors", embedder or MiniLMEmbedder())
-        self.llm = llm or LLM(self.settings.model)  # default model; each call can pass its own
+        self.db = Database(self.settings.data_dir / "library.db")
+        self.vectors = VectorStore(self.settings.data_dir / "vectors")
+        self.embedder = CachedEmbedder(embedder or MiniLMEmbedder(), self.db)
+        self.llm = llm or LLM(self.settings.model)  # default model; a project or a call can choose another
+
+    # --- projects --------------------------------------------------------------------------------
+
+    def projects(self) -> list["Project"]:
+        return [Project(self, record) for record in self.db.projects()]
+
+    def project(self, name_or_id: str) -> "Project":
+        records = self.db.projects()
+        for record in records:
+            if name_or_id in (record.id, record.name) or name_or_id.lower() == record.name.lower():
+                return Project(self, record)
+        starts = [r for r in records if r.name.lower().startswith(name_or_id.lower().strip())]
+        if len(starts) == 1 and name_or_id.strip():  # "home" finds "Home (sample)"
+            return Project(self, starts[0])
+        raise KeyError(f"No project called '{name_or_id}'.")
+
+    def create_project(self, name: str) -> "Project":
+        name = " ".join(name.split())
+        if not name:
+            raise ValueError("Give the project a name.")
+        if any(p.name.lower() == name.lower() for p in self.db.projects()):
+            raise ValueError(f"There is already a project called '{name}'.")
+        record = ProjectRecord(uuid.uuid4().hex[:12], name, now(), {"allow_web": False})
+        self.db.add_project(record)
+        return Project(self, record)
+
+    def delete_project(self, project: "Project") -> None:
+        """Removes the project's index, documents, chats and settings. The user's own files are not touched."""
+        self.vectors.drop(project.id)
+        self.db.delete_project(project.id)
+
+    def add_sample_projects(self) -> list["Project"]:
+        made = []
+        for name, folder in SAMPLE_PROJECTS.items():
+            if not folder.is_dir():
+                continue
+            try:
+                project = self.project(name)
+            except KeyError:
+                project = self.create_project(name)
+            if not project.documents():
+                project.add_folder(folder, approve_all=True)
+                project.sync()
+            made.append(project)
+        return made
+
+
+class Project:
+    def __init__(self, vault: Vault, record: ProjectRecord):
+        self.vault, self.record = vault, record
+        self.index = vault.vectors.index(record.id)
+
+    id = property(lambda self: self.record.id)
+    name = property(lambda self: self.record.name)
+    settings = property(lambda self: self.record.settings)
+
+    def __eq__(self, other):
+        return isinstance(other, Project) and other.id == self.id
+
+    def rename(self, name: str) -> None:
+        name = " ".join(name.split())
+        if name and name != self.name:
+            if any(p.name.lower() == name.lower() and p.id != self.id for p in self.vault.db.projects()):
+                raise ValueError(f"There is already a project called '{name}'.")
+            self.vault.db.update_project(self.id, name=name)
+            self.record.name = name
+
+    def update_settings(self, **changes) -> None:
+        self.record.settings = {**self.record.settings, **changes}
+        self.vault.db.update_project(self.id, settings=self.record.settings)
+
+    @property
+    def allow_web(self) -> bool:
+        return bool(self.settings.get("allow_web")) and not self.vault.settings.demo_mode
+
+    def model_config(self) -> ModelConfig:
+        """The project's own model if it chose one, otherwise the vault default. API keys are never stored."""
+        chosen = self.settings.get("model")
+        if not chosen:
+            return self.vault.settings.model
+        from .config import api_key_from_env
+        default = self.vault.settings.model
+        key = default.api_key if chosen["provider"] == default.provider else api_key_from_env(chosen["provider"])
+        return ModelConfig(chosen["provider"], chosen.get("model", ""), chosen.get("base_url", ""), key)
 
     # --- documents -------------------------------------------------------------------------------
 
-    def add_bytes(self, filename: str, data: bytes) -> ImportResult:
+    def documents(self) -> list[DocumentRecord]:
+        return self.vault.db.documents(self.id)
+
+    def _index_bytes(self, filename: str, data: bytes, path: str = "") -> ImportResult:
         filename = PurePath(filename).name
         content_hash = hashlib.sha256(data).hexdigest()
-
-        existing = self.catalog.has_hash(content_hash)
+        existing = self.vault.db.document_by_hash(self.id, content_hash)
         if existing:
-            return ImportResult(filename, "duplicate", f"Already in the vault as {existing}.")
+            return ImportResult(filename, "duplicate", f"Same content as {existing.filename}.")
 
         document_id = content_hash[:16]
         try:
@@ -53,68 +170,247 @@ class Vault:
             if not sections:
                 raise ValueError("No text could be extracted (is it a scanned image?).")
             chunks = build_chunks(sections, document_id, filename)
+            vectors = self.vault.embedder([embedding_text(c) for c in chunks])
+            found_facts = facts.extract(sections, filename, location)
 
             # Index first, record second: if indexing fails nothing is recorded, so the import can be retried.
-            self.store.add(chunks)
+            self.index.add(chunks, vectors)
             try:
-                self.catalog.add(DocumentRecord(
-                    id=document_id,
-                    filename=filename,
-                    file_type=PurePath(filename).suffix.lower().lstrip("."),
-                    size_bytes=len(data),
-                    chunks=len(chunks),
-                    content_hash=content_hash,
-                    added_at=datetime.now().isoformat(timespec="seconds"),
-                    content="\n\n".join(s.text for s in sections),
-                ))
+                self.vault.db.add_document(self.id, DocumentRecord(
+                    id=document_id, filename=filename, file_type=PurePath(filename).suffix.lower().lstrip("."),
+                    size_bytes=len(data), chunks=len(chunks), content_hash=content_hash, added_at=now(), path=path,
+                ), [(c.id, f"{filename}\n{c.text}") for c in chunks], found_facts)
             except Exception:
-                self.store.delete(document_id)  # never leave chunks the catalog doesn't know about
+                self.index.delete(document_id)  # never leave passages the catalog doesn't know about
                 raise
         except Exception as error:
-            return ImportResult(filename, "error", str(error))
-
+            return ImportResult(filename, "error", str(error) or error.__class__.__name__)
         return ImportResult(filename, "added", f"Added {len(chunks)} passages.", len(chunks))
+
+    def add_bytes(self, filename: str, data: bytes) -> ImportResult:
+        """An uploaded file. It stays until removed by hand; folder syncs never remove it."""
+        return self._index_bytes(filename, data)
 
     def add_file(self, path: str | Path) -> ImportResult:
         path = Path(str(path).strip().strip('"')).expanduser().resolve()
         if not path.is_file():
             return ImportResult(path.name, "error", f"File not found: {path}")
-        return self.add_bytes(path.name, path.read_bytes())
-
-    def add_files(self, paths: list[str | Path]) -> list[ImportResult]:
-        return [self.add_file(path) for path in paths]
-
-    def add_samples(self) -> list[ImportResult]:
-        return [
-            self.add_file(path)
-            for path in sorted(SAMPLES_DIR.iterdir())
-            if path.suffix.lower() in loaders.LOADERS
-        ]
-
-    def documents(self) -> list[DocumentRecord]:
-        return self.catalog.all()
+        return self._index_bytes(path.name, path.read_bytes(), str(path))
 
     def remove(self, document_id: str) -> None:
         # Vectors first: if this fails the document is still listed and the user can try again.
-        self.store.delete(document_id)
-        self.catalog.remove(document_id)
+        self.index.delete(document_id)
+        self.vault.db.remove_document(self.id, document_id)
+
+    # --- folders ---------------------------------------------------------------------------------
+
+    def folders(self) -> list[FolderRecord]:
+        return self.vault.db.folders(self.id)
+
+    def preview(self, path: str | Path) -> crawler.ScanReport:
+        """What adding this folder would index. Reads nothing."""
+        if self.vault.settings.demo_mode:
+            raise PermissionError("Folders can't be added in the online demo.")
+        return crawler.scan(path)
+
+    def add_folder(self, path: str | Path, approved: list[str] | None = None, excluded: list[str] | None = None,
+                   approve_all: bool = False) -> FolderRecord:
+        """Remember an approved folder. `approved` lists personal-looking files (relative paths) the user ticked."""
+        if self.vault.settings.demo_mode and Path(path).resolve() not in {f.resolve() for f in SAMPLE_PROJECTS.values()}:
+            raise PermissionError("Folders can't be added in the online demo.")
+        report = crawler.scan(path, excluded)
+        if approve_all:
+            approved = [str(f.path.relative_to(report.root)) for f in report.sensitive]
+        self.vault.db.add_folder(self.id, str(report.root), excluded or [], approved or [])
+        return next(f for f in self.folders() if f.path == str(report.root))
+
+    def remove_folder(self, path: str) -> int:
+        """Forget a folder and everything indexed from it. Returns the number of documents removed."""
+        self.vault.db.remove_folder(self.id, path)
+        removed = 0
+        root = Path(path)
+        for file_path, record in self.vault.db.files(self.id).items():
+            if Path(file_path).is_relative_to(root) and not self._inside_other_folder(Path(file_path)):
+                removed += self._forget_file(file_path, record)
+        return removed
+
+    def _inside_other_folder(self, path: Path) -> bool:
+        return any(path.is_relative_to(Path(f.path)) for f in self.folders())
+
+    def _forget_file(self, path: str, record: FileRecord) -> int:
+        self.vault.db.remove_file(self.id, path)
+        if record.document_id and self.vault.db.files_using(self.id, record.document_id) == 0:
+            self.remove(record.document_id)
+            return 1
+        return 0
+
+    def sync(self, progress: Progress | None = None) -> SyncReport:
+        """Bring the index up to date with the project's folders: new and changed files are indexed,
+        deleted ones removed. Unchanged files (same size and modification time) are skipped without reading."""
+        report = SyncReport()
+        known = self.vault.db.files(self.id)
+        wanted: dict[str, crawler.FoundFile] = {}
+        for folder in self.folders():
+            try:
+                scan = crawler.scan(folder.path, folder.excluded)
+            except ValueError:  # folder was moved or deleted: keep what we have rather than wiping the project
+                wanted.update({p: crawler.FoundFile(Path(p), r.size, r.mtime) for p, r in known.items()
+                               if Path(p).is_relative_to(Path(folder.path))})
+                continue
+            approved = set(folder.approved)
+            for found in scan.files + [f for f in scan.sensitive if str(f.path.relative_to(scan.root)) in approved]:
+                wanted[str(found.path)] = found
+
+        for path, record in known.items():
+            if path not in wanted:
+                self._forget_file(path, record)
+                report.removed.append(Path(path).name)
+
+        todo = [f for p, f in wanted.items() if not (p in known and known[p].mtime == f.mtime and known[p].size == f.size
+                                                       and known[p].status != "error")]
+        report.unchanged = len(wanted) - len(todo)
+        for done, found in enumerate(todo):
+            path = str(found.path)
+            if progress:
+                progress(done, len(todo), found.path.name)
+            try:
+                data = found.path.read_bytes()
+            except OSError as error:
+                report.errors.append((found.path.name, str(error)))
+                continue
+            content_hash = hashlib.sha256(data).hexdigest()
+            previous = known.get(path)
+            if previous and previous.content_hash == content_hash and previous.status != "error":
+                self.vault.db.put_file(self.id, FileRecord(path, found.mtime, found.size, content_hash,
+                                                           previous.document_id, previous.status, previous.message))
+                report.unchanged += 1
+                continue
+            if previous:  # content changed: drop the old version first
+                self._forget_file(path, previous)
+            result = self._index_bytes(found.path.name, data, path)
+            document = self.vault.db.document_by_hash(self.id, content_hash)
+            status = {"added": "indexed", "duplicate": "duplicate"}.get(result.status, "error")
+            self.vault.db.put_file(self.id, FileRecord(path, found.mtime, found.size, content_hash,
+                                                       document.id if document else "", status, result.message))
+            if result.status == "error":
+                report.errors.append((found.path.name, result.message))
+            elif result.status == "added":
+                (report.updated if previous else report.added).append(found.path.name)
+        if progress:
+            progress(len(todo), len(todo), "")
+        return report
+
+    # --- dates -----------------------------------------------------------------------------------
+
+    def upcoming(self, today: date | None = None, days: int = 90) -> list[tuple[date, "facts.Fact"]]:
+        """Dates in the next `days` days found in this project's documents, soonest first."""
+        today = today or date.today()
+        found = []
+        for fact in self.vault.db.facts(self.id, "date"):
+            value = date.fromisoformat(fact.value)
+            if 0 <= (value - today).days <= days:
+                found.append((value, fact))
+        return found
+
+    # --- chats -----------------------------------------------------------------------------------
+
+    def chats(self):
+        return self.vault.db.chats(self.id)
+
+    def new_chat(self, title: str) -> int:
+        return self.vault.db.add_chat(self.id, title[:80])
+
+    def messages(self, chat_id: int) -> list[dict]:
+        self._check_chat(chat_id)
+        return self.vault.db.messages(chat_id)
+
+    def add_message(self, chat_id: int, role: str, payload: dict) -> None:
+        self._check_chat(chat_id)
+        self.vault.db.add_message(chat_id, role, payload)
+
+    def _check_chat(self, chat_id: int) -> None:
+        if self.vault.db.chat_project(chat_id) != self.id:
+            raise KeyError("That chat belongs to another project.")
 
     # --- questions -------------------------------------------------------------------------------
 
-    def retrieve(self, question: str) -> list[rag.Passage]:
-        hits = self.store.search(question, self.settings.top_k)
-        return rag.to_passages(hits, self.settings.min_relevance)
+    def retrieve(self, question: str, k: int | None = None) -> list[rag.Passage]:
+        """Hybrid search in this project only: meaning (vectors) and exact words (BM25), fused."""
+        if self.index.count() == 0:
+            return []
+        vector = self.vault.embedder.query(question)
+        vector_hits = self.index.search(vector, CANDIDATES)
+        keyword_ids = self.vault.db.keyword_search(self.id, rag.keyword_query(question), CANDIDATES)
+        seen = {h.id for h in vector_hits}
+        keyword_hits = {h.id: h for h in vector_hits if h.id in keyword_ids}
+        keyword_hits.update({h.id: h for h in self.index.get([i for i in keyword_ids if i not in seen], vector)})
+        ordered_keyword_hits = [keyword_hits[i] for i in keyword_ids if i in keyword_hits]
+        return rag.fuse(vector_hits, ordered_keyword_hits, question, k or self.vault.settings.top_k,
+                        self.vault.settings.min_relevance)
 
-    def ask(self, question: str, llm=None) -> Answer:
-        passages = self.retrieve(question)
-        if not passages:  # nothing relevant: say so without calling the model or inventing sources
+    def ask(self, question: str, llm=None, extra: list[rag.Passage] | None = None) -> Answer:
+        passages, tokens = self.ask_stream(question, llm, extra)
+        if tokens is None:
             return Answer(rag.NOT_FOUND)
-        text = (llm or self.llm).complete(rag.build_prompt(question, passages)).strip()
+        text = rag.clean("".join(tokens))
         return Answer(text, rag.cited(text, passages), passages)
 
-    def ask_stream(self, question: str, llm=None) -> tuple[list[rag.Passage], Iterator[str] | None]:
-        """Passages now, answer tokens as they arrive (None if nothing relevant was found)."""
+    def ask_stream(self, question: str, llm=None, extra: list[rag.Passage] | None = None
+                   ) -> tuple[list[rag.Passage], Iterator[str] | None]:
+        """Passages now, answer tokens as they arrive (None if nothing relevant was found).
+        `extra` adds passages from elsewhere (the web), numbered after the documents' own."""
         passages = self.retrieve(question)
-        if not passages:
+        for p in extra or []:
+            passages.append(rag.Passage(len(passages) + 1, p.text, p.source, p.where, p.score, p.origin, p.url))
+        if not passages:  # nothing relevant: say so without calling the model or inventing sources
             return [], None
-        return passages, (llm or self.llm).stream(rag.build_prompt(question, passages))
+        return passages, (llm or self.vault.llm).stream(rag.build_prompt(question, passages))
+
+    # --- the web (optional) ----------------------------------------------------------------------
+
+    def web_passages(self, query: str, question: str, provider: web.SearchProvider | None = None,
+                     pages: int = 3, k: int = 3) -> list[rag.Passage]:
+        """Search the web for `query` (which the user has seen and approved) and return the best passages for
+        `question`. Only the query leaves the machine."""
+        if not self.allow_web:
+            raise PermissionError("Web lookup is off for this project. Turn it on in the project's settings.")
+        provider = provider or web.default_provider()
+        candidates = []
+        for result in provider.search(query, pages * 2):
+            page = web.fetch(result)
+            if page is None:
+                continue
+            sections = loaders.load_html(page.html)
+            for chunk in build_chunks(sections, "web", web.domain(page.url)):
+                candidates.append((chunk.text, page))
+            if len({p.url for _, p in candidates}) >= pages:
+                break
+        if not candidates:
+            return []
+        query_vector = self.vault.embedder.query(question)
+        vectors = self.vault.embedder.uncached([text for text, _ in candidates])  # web text is not kept
+        scored = sorted(zip((cosine(query_vector, v) for v in vectors), candidates), key=lambda x: x[0], reverse=True)
+        picked, per_page = [], {}
+        for score, (text, page) in scored:
+            if score < self.vault.settings.min_relevance or per_page.get(page.url, 0) >= 2:
+                continue
+            per_page[page.url] = per_page.get(page.url, 0) + 1
+            picked.append(rag.Passage(len(picked) + 1, text, web.domain(page.url), re.sub(r"\s+", " ", page.title)[:80],
+                                      round(score, 4), "web", page.url))
+            if len(picked) == k:
+                break
+        return picked
+
+    def save_web_page(self, passage: rag.Passage) -> ImportResult:
+        """Keep a web page in this project, so it can be answered from offline later."""
+        page = web.fetch(web.SearchResult(passage.where, passage.url, ""))
+        if page is None:
+            return ImportResult(passage.source, "error", "The page could not be downloaded again.")
+        name = re.sub(r"[^\w.-]+", "-", f"{web.domain(page.url)}-{passage.where}")[:80].strip("-") + ".html"
+        return self.add_bytes(name, page.html)
+
+
+def copy_samples(target: Path) -> None:
+    """Copy the sample folders somewhere writable (used by tests)."""
+    for name, folder in SAMPLE_PROJECTS.items():
+        shutil.copytree(folder, target / folder.name, dirs_exist_ok=True)

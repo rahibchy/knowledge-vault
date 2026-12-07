@@ -1,0 +1,12 @@
+Provider,Category,Monthly cost,Payment day,Contract end,Notes
+Marlow Property Ltd,Rent,1150.00,1,2027-08-31,Sample document about a fictional person (Alex Morgan) created for the KnowledgeVault demo. Lease term 12 months
+Riverton Fibre,Broadband,39.99,3,2027-01-31,Contract ends in January 2027 - compare prices before it rolls over
+Tidewave Mobile,Mobile phone,32.00,20,2027-06-19,Plan 40 with 40 GB data
+Spark Grid,Electricity,68.00,12,rolling,Variable tariff - rolling monthly
+Hearthline Energy,Gas,41.00,12,rolling,Variable tariff - rolling monthly
+Riverton Water,Water,24.50,1,rolling,Metered
+Riverton Council,Council tax,118.00,1,rolling,Paid over 10 months only (April to January)
+StreamBox,Video streaming,11.99,8,rolling,Cancel any time
+Tunebay,Music streaming,10.99,15,rolling,Cancel any time
+Pulse Fitness,Gym,29.00,5,2027-03-31,Cancelling early costs 2 months of fees
+Nimbus Cloud,Cloud storage,2.99,22,rolling,200 GB plan

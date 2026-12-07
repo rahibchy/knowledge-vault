@@ -1,4 +1,4 @@
-"""Build the binary sample documents (PDF, DOCX, PPTX) in samples/.
+"""Build the binary sample documents (PDF, DOCX, PPTX) in samples/work/ (the "Lumen Desk" sample project).
 
 The generated files are committed, so users never need to run this. It exists so the
 samples are reproducible. Needs the dev requirements: pip install -r requirements-dev.txt
@@ -6,7 +6,7 @@ samples are reproducible. Needs the dev requirements: pip install -r requirement
 
 from pathlib import Path
 
-SAMPLES = Path(__file__).resolve().parent.parent / "samples"
+SAMPLES = Path(__file__).resolve().parent.parent / "samples" / "work"
 NOTICE = "Sample document. Lumen Desk is a fictional company created for this demo."
 
 # --- Service Level Agreement (PDF, one topic per page so citations show page numbers) -----------

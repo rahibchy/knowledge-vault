@@ -154,6 +154,9 @@ class LLM:
             model=self.config.model,
             messages=[{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
             stream=True,
+            # Local models answer more accurately and consistently without sampling randomness. (Hosted
+            # providers keep their defaults: some of their models accept no other temperature.)
+            **({"temperature": 0} if self.config.spec.local else {}),
         )
         for event in response:
             if event.choices and event.choices[0].delta.content:

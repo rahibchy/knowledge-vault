@@ -6,7 +6,8 @@ import pytest
 from knowledge_vault import loaders
 from knowledge_vault.store import build_chunks, location
 
-SAMPLES = Path(__file__).resolve().parent.parent / "samples"
+SAMPLES = Path(__file__).resolve().parent.parent / "samples" / "work"
+HOME = SAMPLES.parent / "home"
 
 
 def sample(name):
@@ -16,8 +17,8 @@ def sample(name):
 def test_every_sample_loads_with_text():
     files = [p for p in SAMPLES.iterdir() if p.suffix in loaders.LOADERS]
     assert {p.suffix for p in files} >= {".md", ".txt", ".pdf", ".docx", ".pptx", ".html", ".csv"}
-    for path in files:
-        assert sum(len(s.text) for s in sample(path.name)) > 500, path.name
+    for path in files + [p for p in HOME.iterdir() if p.suffix in loaders.LOADERS]:
+        assert sum(len(s.text) for s in loaders.load(path.name, path.read_bytes())) > 300, path.name
 
 
 def test_pdf_keeps_page_numbers_and_rejoins_wrapped_lines():

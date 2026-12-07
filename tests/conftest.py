@@ -7,6 +7,7 @@ import pytest
 
 from knowledge_vault.config import load_settings
 from knowledge_vault.llm import Status
+from knowledge_vault.store import VectorStore
 from knowledge_vault.vault import Vault
 
 
@@ -46,7 +47,7 @@ class FakeLLM:
 
 @pytest.fixture
 def settings(tmp_path):
-    return replace(load_settings(), data_dir=tmp_path / "data", top_k=5, min_relevance=0.3, demo_mode=False)
+    return replace(load_settings(), data_dir=tmp_path / "data", top_k=3, min_relevance=0.3, demo_mode=False)
 
 
 @pytest.fixture
@@ -57,3 +58,41 @@ def llm():
 @pytest.fixture
 def vault(settings, llm):
     return Vault(settings, embedder=FakeEmbedder(), llm=llm)
+
+
+@pytest.fixture
+def project(vault):
+    return vault.create_project("Test")
+
+
+@pytest.fixture(scope="session")
+def chroma_client(tmp_path_factory):
+    import chromadb
+
+    return chromadb.PersistentClient(path=str(tmp_path_factory.mktemp("chroma")),
+                                     settings=chromadb.Settings(anonymized_telemetry=False))
+
+
+@pytest.fixture(autouse=True)
+def shared_chroma(chroma_client, monkeypatch):
+    """Starting Chroma takes over a second. Every vault shares one client; collections are named by project id,
+    which is random per project, so tests still don't see each other's data."""
+    monkeypatch.setattr(VectorStore, "__init__", lambda self, path: setattr(self, "_client", chroma_client))
+
+
+@pytest.fixture(autouse=True)
+def fast_sqlite(monkeypatch):
+    """Tests throw their data away, so skip the disk syncs that make every SQLite commit slow on Windows."""
+    import sqlite3
+
+    from knowledge_vault import storage
+
+    real_connect = sqlite3.connect
+
+    def connect(*args, **kwargs):
+        connection = real_connect(*args, **kwargs)
+        connection.execute("PRAGMA synchronous = OFF")
+        connection.execute("PRAGMA journal_mode = MEMORY")
+        return connection
+
+    monkeypatch.setattr(storage.sqlite3, "connect", connect)

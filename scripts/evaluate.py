@@ -1,0 +1,113 @@
+"""Answer-quality check: ask the questions in eval/*.json about the two sample projects and grade the answers.
+
+Each answer is graded on three things:
+  correct  - it contains the expected facts (or refuses, for questions the documents can't answer)
+  cited    - it cites a passage from the right document
+  speed    - seconds to the first word and to the full answer
+
+Usage:
+  python scripts/evaluate.py                      # default model from .env / environment
+  python scripts/evaluate.py --model qwen3:4b     # another Ollama model
+  python scripts/evaluate.py --out results.json   # also save every answer
+
+This calls a real language model, so it takes a few minutes on a laptop CPU.
+"""
+
+import argparse
+import json
+import sys
+import tempfile
+import time
+from dataclasses import replace
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from knowledge_vault import rag  # noqa: E402
+from knowledge_vault.config import load_settings  # noqa: E402
+from knowledge_vault.llm import LLM  # noqa: E402
+from knowledge_vault.vault import Vault  # noqa: E402
+
+PROJECTS = {"work": "Lumen Desk (sample)", "home": "Home (sample)"}
+
+
+def grade(item: dict, text: str, cited_sources: set[str]) -> tuple[bool, bool]:
+    if item.get("refuse"):
+        refused = rag.is_refusal(text)
+        return refused, refused
+    lowered = text.lower()
+    correct = not rag.is_refusal(text) and all(
+        any(option.lower() in lowered for option in group) for group in item["expect"]
+    )
+    return correct, bool(cited_sources & set(item["sources"]))
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--provider")
+    parser.add_argument("--model")
+    parser.add_argument("--out", type=Path)
+    parser.add_argument("--limit", type=int, help="only the first N questions")
+    args = parser.parse_args()
+
+    settings = load_settings()
+    model = replace(settings.model, provider=args.provider or settings.model.provider,
+                    model=args.model or settings.model.model)
+    llm = LLM(model)
+    status = llm.status()
+    if not status.ready:
+        print(status.message)
+        return 1
+
+    questions = [q for f in sorted((ROOT / "eval").glob("questions*.json"))
+                 for q in json.loads(f.read_text(encoding="utf-8"))][: args.limit]
+    results = []
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        vault = Vault(replace(settings, data_dir=Path(tmp), model=model))
+        vault.add_sample_projects()
+        llm.complete("Say OK.")  # load the model first, so timings measure answering, not loading
+
+        print(f"Model: {llm.label}\n")
+        for item in questions:
+            start = time.perf_counter()
+            first = None
+            project = vault.project(PROJECTS[item["project"]])
+            passages, tokens = project.ask_stream(item["q"], llm=llm)
+            parts = []
+            for token in tokens or []:
+                first = first or time.perf_counter()
+                parts.append(token)
+            end = time.perf_counter()
+            text = rag.clean("".join(parts)) or rag.NOT_FOUND
+            cited = {p.source for p in rag.cited(text, passages)}
+            correct, cites_right = grade(item, text, cited)
+            results.append({
+                **item, "answer": text, "flagged": rag.unsupported_figures(text, item["q"], passages), "cited": sorted(cited), "correct": correct, "cites_right": cites_right,
+                "first_word_s": round((first or end) - start, 1), "total_s": round(end - start, 1),
+            })
+            mark = "PASS" if correct else "FAIL"
+            print(f"{mark}  {results[-1]['total_s']:5.1f}s  {item['q']}")
+            if not correct:
+                print("        " + text.replace("\n", " ")[:220])
+
+    answerable = [r for r in results if not r.get("refuse")]
+    refusals = [r for r in results if r.get("refuse")]
+    n = len(results)
+    print(f"\nCorrect:            {sum(r['correct'] for r in results)}/{n}")
+    print(f"  answerable:       {sum(r['correct'] for r in answerable)}/{len(answerable)}")
+    print(f"  refused when it should: {sum(r['correct'] for r in refusals)}/{len(refusals)}")
+    print(f"Cites the right document: {sum(r['cites_right'] for r in answerable)}/{len(answerable)}")
+    wrong = [r for r in answerable if not r["correct"]]
+    print(f"Wrong answers flagged by the figure check: {sum(bool(r['flagged']) for r in wrong)}/{len(wrong)}"
+          f"   (right answers wrongly flagged: {sum(bool(r['flagged']) for r in answerable if r['correct'])})")
+    times = sorted(r["first_word_s"] for r in results)
+    totals = sorted(r["total_s"] for r in results)
+    print(f"Median seconds to first word: {times[n // 2]:.1f}   to full answer: {totals[n // 2]:.1f}")
+    if args.out:
+        args.out.write_text(json.dumps(results, indent=2), encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

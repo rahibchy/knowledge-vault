@@ -60,7 +60,7 @@ def load_settings() -> Settings:
             base_url=os.getenv("KV_LLM_BASE_URL", ""),
             api_key=api_key_from_env(provider),
         ),
-        top_k=int(os.getenv("KV_TOP_K", "5")),
+        top_k=int(os.getenv("KV_TOP_K", "3")),
         min_relevance=float(os.getenv("KV_MIN_RELEVANCE", "0.30")),
         demo_mode=os.getenv("KV_DEMO_MODE", "").lower() in {"1", "true", "yes"},
     )

@@ -1,0 +1,47 @@
+Sample document about a fictional person (Alex Morgan, Riverton), created for the KnowledgeVault demo.
+
+RIVERTON REVENUE OFFICE
+PO Box 5500, Riverton
+Phone: 555-0188 | Email: payments@rro.example.com
+
+24 November 2026
+
+Mr/Ms Alex Morgan
+14 Alder Court, Flat 3
+Riverton
+
+Reference number: RRO-2025-0073-884
+Tax year: 2025 to 2026
+Subject: Balance of income tax due
+
+Dear Alex Morgan,
+
+We have finished reviewing your tax return for the 2025 to 2026 tax year. Your freelance income was higher than the amount covered by tax deducted during the year, so a balance is due.
+
+Amount owed: $1,284.60
+
+Payment deadline: 31 January 2027
+
+If the full amount is not received by 31 January 2027, a 5% surcharge ($64.23) is added, and interest at 4.5% a year runs from 1 February 2027 until the balance is paid in full.
+
+How to pay
+- Online with your reference number at pay.rro.example.com.
+- By bank transfer, quoting reference RRO-2025-0073-884 (sort code and account number are printed on the enclosed payment slip).
+- Cheques are no longer accepted.
+
+Payment plan option
+If you cannot pay in full, you may spread the balance over monthly instalments. To qualify, the balance must be under $5,000 and your request must reach us by 15 January 2027. There is a one-off set-up fee of $25. Interest at 4.5% a year applies to the unpaid balance, but the 5% surcharge is waived while you keep to the plan.
+
+Instalment options for a balance between $1,000 and $2,000:
+  Term        Number of payments   Eligible balance
+  3 months    3                    $1,000 to $2,000
+  6 months    6                    $1,500 to $2,000
+  12 months   12                   Not available at this balance
+
+If you think this balance is wrong, you have 30 days from the date of this letter to appeal, by writing to the address above and quoting your reference number.
+
+Yours sincerely,
+
+Morgan-Lee Hartwell
+Collections Team
+Riverton Revenue Office

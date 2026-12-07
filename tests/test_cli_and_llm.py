@@ -1,3 +1,4 @@
+from datetime import date, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -19,10 +20,14 @@ def cli_env(tmp_path, monkeypatch):
     return tmp_path
 
 
+LEAVE = "Annual leave policy: staff receive twenty days of annual leave per year."
+
+
 def test_cli_without_a_model_still_finds_passages(cli_env, capsys):
     doc = cli_env / "leave.txt"
-    doc.write_text("Annual leave policy: staff receive twenty days of annual leave per year.")
+    doc.write_text(LEAVE)
 
+    assert main(["project", "new", "Work"]) == 0
     assert main(["add", str(doc)]) == 0
     assert main(["ask", "How", "many", "days", "of", "annual", "leave?"]) == 0
 
@@ -32,10 +37,123 @@ def test_cli_without_a_model_still_finds_passages(cli_env, capsys):
 
 
 def test_cli_list_empty_and_status(cli_env, capsys):
+    assert main(["project", "list"]) == 0
+    assert main(["project", "new", "Work"]) == 0
     assert main(["list"]) == 0
     assert main(["status"]) == 1
     out = capsys.readouterr().out
-    assert "The vault is empty" in out and "Ollama (local) is not reachable" in out
+    assert "No projects yet" in out and "has no documents yet" in out
+    assert "Ollama (local) is not reachable" in out
+
+
+def test_cli_with_no_project_says_to_create_one(cli_env, capsys):
+    assert main(["list"]) == 1
+    assert "no projects yet" in capsys.readouterr().out.lower()
+
+
+def test_cli_with_several_projects_says_to_choose_one(cli_env, capsys):
+    main(["project", "new", "Work"])
+    main(["project", "new", "Home"])
+    capsys.readouterr()
+
+    assert main(["list"]) == 1
+    out = capsys.readouterr().out
+    assert "choose one with --project" in out and "Work" in out and "Home" in out
+
+    assert main(["--project", "home", "list"]) == 0
+    assert "'Home' has no documents yet" in capsys.readouterr().out
+
+
+def test_cli_project_new_rejects_duplicates_and_delete_keeps_files(cli_env, capsys):
+    doc = cli_env / "leave.txt"
+    doc.write_text(LEAVE)
+    assert main(["project", "new", "Work"]) == 0
+    assert main(["project", "new", "work"]) == 1
+    assert main(["add", str(doc)]) == 0
+    assert main(["project", "delete", "Work"]) == 0
+    assert main(["project", "delete", "Work"]) == 1
+    assert doc.read_text() == LEAVE
+    assert "Your files were not touched" in capsys.readouterr().out
+
+
+def test_cli_folder_add_indexes_the_folder_and_list_shows_it(cli_env, capsys):
+    folder = cli_env / "docs"
+    folder.mkdir()
+    (folder / "leave.txt").write_text(LEAVE)
+    (folder / "passport-details.txt").write_text("Passport number 123456789.")
+    (folder / ".env").write_text("KEY=1")
+    main(["project", "new", "Work"])
+    capsys.readouterr()
+
+    assert main(["folder", "add", str(folder), "--yes"]) == 0
+    out = capsys.readouterr().out
+    assert "look personal and will be left out" in out and "1 added" in out
+
+    assert main(["list"]) == 0
+    listing = capsys.readouterr().out
+    assert "leave.txt" in listing and "passport" not in listing and ".env" not in listing
+
+    assert main(["folder", "list"]) == 0
+    assert str(folder.resolve()) in capsys.readouterr().out
+
+    (folder / "expenses.txt").write_text("Expense claims for client travel must be submitted within thirty days.")
+    assert main(["sync"]) == 0
+    assert "1 added" in capsys.readouterr().out
+
+
+def test_cli_folder_add_can_include_personal_files(cli_env, capsys):
+    folder = cli_env / "docs"
+    folder.mkdir()
+    (folder / "passport-details.txt").write_text("Passport number 123456789.")
+    main(["project", "new", "Work"])
+
+    assert main(["folder", "add", str(folder), "--yes", "--include-personal"]) == 0
+    main(["list"])
+    assert "passport-details.txt" in capsys.readouterr().out
+
+
+def test_cli_folder_add_without_confirmation_is_cancelled(cli_env, capsys, monkeypatch):
+    folder = cli_env / "docs"
+    folder.mkdir()
+    (folder / "leave.txt").write_text(LEAVE)
+    main(["project", "new", "Work"])
+    monkeypatch.setattr("builtins.input", lambda prompt: "n")
+
+    assert main(["folder", "add", str(folder)]) == 1
+    assert "Cancelled" in capsys.readouterr().out
+    main(["folder", "list"])
+    assert "No folders yet" in capsys.readouterr().out
+
+
+def test_cli_folder_remove_removes_its_documents(cli_env, capsys):
+    folder = cli_env / "docs"
+    folder.mkdir()
+    (folder / "leave.txt").write_text(LEAVE)
+    main(["project", "new", "Work"])
+    main(["folder", "add", str(folder), "--yes"])
+    capsys.readouterr()
+
+    assert main(["folder", "remove", str(folder.resolve())]) == 0
+    assert "1 documents" in capsys.readouterr().out
+
+
+def test_cli_dates_lists_upcoming_dates(cli_env, capsys):
+    soon = date.today() + timedelta(days=10)
+    doc = cli_env / "policy.txt"
+    doc.write_text(f"The policy renews on {soon.isoformat()}. An old claim was filed on 3 March 2020.")
+    main(["project", "new", "Work"])
+    main(["add", str(doc)])
+    capsys.readouterr()
+
+    assert main(["dates"]) == 0
+    out = capsys.readouterr().out
+    assert f"{soon:%d %b %Y}" in out and "policy renews" in out and "2020" not in out
+
+
+def test_cli_samples_creates_both_sample_projects(cli_env, capsys):
+    assert main(["samples"]) == 0
+    out = capsys.readouterr().out
+    assert "Home (sample): 7 documents" in out and "Lumen Desk (sample): 8 documents" in out
 
 
 def test_cli_can_switch_provider_and_reads_the_key_from_the_environment(cli_env, capsys, monkeypatch):

@@ -1,0 +1,16 @@
+[
+  {"project": "home", "q": "How much is my monthly rent?", "expect": [["1,150"]], "sources": ["apartment-lease.pdf"]},
+  {"project": "home", "q": "How much notice do I have to give to end or not renew my lease?", "expect": [["60 days"]], "sources": ["apartment-lease.pdf"]},
+  {"project": "home", "q": "What late fee do I pay if my rent is 10 days late?", "expect": [["57.50", "5%"]], "sources": ["apartment-lease.pdf"]},
+  {"project": "home", "q": "What is my excess for a windscreen replacement on my car insurance?", "expect": [["150"]], "sources": ["car-insurance-schedule.pdf"]},
+  {"project": "home", "q": "When does my car insurance policy end?", "expect": [["14 January 2027"]], "sources": ["car-insurance-schedule.pdf"]},
+  {"project": "home", "q": "What early termination fee would I pay if I cancel my phone contract in month 20?", "expect": [["25%"]], "sources": ["mobile-phone-contract.docx"]},
+  {"project": "home", "q": "When does my laptop warranty expire?", "expect": [["2 March 2027"]], "sources": ["laptop-receipt-and-warranty.html"]},
+  {"project": "home", "q": "How much tax do I owe according to the tax letter?", "expect": [["1,284.60"]], "sources": ["tax-letter.txt"]},
+  {"project": "home", "q": "What is the deadline to pay the tax bill?", "expect": [["31 January 2027"]], "sources": ["tax-letter.txt"]},
+  {"project": "home", "q": "When does my broadband contract end?", "expect": [["2027-01-31"]], "sources": ["household-bills.csv"]},
+  {"project": "home", "q": "When was the boiler last serviced?", "expect": [["11 October 2026"]], "sources": ["home-notes.md"]},
+  {"project": "home", "q": "What is the premium on my home contents insurance?", "refuse": true},
+  {"project": "home", "q": "What interest rate am I paying on my mortgage?", "refuse": true},
+  {"project": "home", "q": "When does my passport expire?", "refuse": true}
+]
