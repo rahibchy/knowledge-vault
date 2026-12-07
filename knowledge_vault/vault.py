@@ -370,6 +370,11 @@ class Project:
                 return passages, llm.stream(rag.build_summary_prompt(document.filename, passages))
         earlier = rag.follow_up_context(question, history or [])
         passages = self.retrieve(f"{earlier} {question}" if earlier else question)
+        if not passages and history and rag.may_refer_back(question):
+            # "Is it fixed for the whole term?" finds nothing alone, so "it" points to the chat before it. (A question
+            # with "it" that finds passages alone, like "How much does it cost to add an agent?", stands alone.)
+            earlier = rag.follow_up_context(question, history, refers_back=True)
+            passages = self.retrieve(f"{earlier} {question}")
         for p in extra or []:
             passages.append(rag.Passage(len(passages) + 1, p.text, p.source, p.where, p.score, p.origin, p.url))
         if not passages:  # nothing relevant: say so without calling the model or inventing sources

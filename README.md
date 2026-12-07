@@ -129,10 +129,10 @@ All numbers come from this repository's scripts, run on a 2021 laptop (Intel i5-
 | Home questions (14) | not run | 14/14 | 14/14 |
 | Off-topic questions refused (all) | 4/4 (work only) | 7/7 | 7/7 |
 | Answers that cite the right document (37) | not run | 34/37 | 37/37 |
-| Median seconds to first word (all 44) | | 6.8* | 7.1 |
-| Median seconds to full answer (all 44) | | 9.5* | 10.1 |
+| Median seconds to first word (all 44) | | 6.5 | 7.1 |
+| Median seconds to full answer (all 44) | | 9.2 | 10.1 |
 
-\* v3's medians are on 23 uncontended work questions; v2 on the same 23 took 11.4 and 15.4 seconds. Speed varies between runs by a second or two (another v3 run gave 8.5 and 12.8). On this CPU, reading the prompt takes longer than writing the answer, which is why every version tries to make the model read less.
+So this version answers one more question right and cites correctly every time, at about the same speed (slightly slower in these runs; speed varies between runs by a second or two). On the 23 work questions that both v2 and v3 ran without a competing test run, v2 took 11.4 and 15.4 seconds against v3's 6.8 and 9.5. On this CPU, reading the prompt takes longer than writing the answer, which is why every version tries to make the model read less. One speed gain the eval doesn't show: Ollama used to unload the model 5 minutes after each answer, and reloading it adds about 7 seconds to the next question. The model now stays loaded for 30 minutes.
 
 The one miss left: **"What credit do we get if monthly uptime is 99.5% on the Growth plan?"** The right row is "below the commitment but at least 99.0%". Code can't read "the commitment" as a number, so it doesn't point the model at that row (the same rule would wrongly send 99.95% there too), and the model picks the 25% row. The 90-day refund question that v2 and v3 both missed is now right: the model no longer sees the "within the first 60 days" row once code has worked out that 90 days falls in "After 60 days".
 
@@ -140,11 +140,12 @@ The one miss left: **"What credit do we get if monthly uptime is 99.5% on the Gr
 
 | | v3 | This version |
 |---|---|---|
-| Correct (14) | 9/14 | 12/14 |
+| Correct (14) | 9/14 | 13/14 |
 | Cite the right document | 13/14 | 14/14 |
-| Median seconds to full answer | 14.8 | 13.6 |
 
-v3 got the band rows at 3 days late and at 61 days wrong even with the right row pointed out to it, and answered "What about on Growth?" with the Growth plan's share of revenue. This version's two misses: at 40 days late it answered "a late fee applies" although the row it was shown says "Notice of default", and for "What about on Growth?" it found the right passage but answered with Enterprise's figure. Summaries are slow on this laptop: the first bullet point appears after about 14 seconds, the full summary after 37 to 56.
+v3 got the band rows at 3 and 40 days late and at 61 days wrong even with the right row pointed out to it, answered "What about on Growth?" with the Growth plan's share of revenue, and "summarized" the refund policy in two sentences. This version's miss: for "What about on Growth?" it finds the right passage but answers with Enterprise's figure. The 40-days-late question is not reliable either: an earlier run of this version, with the same prompt, answered "a late fee applies" instead of "Notice of default".
+
+Timings varied a lot between the two runs of this version: a median of 11 to 14 seconds to the full answer, and 24 to 57 seconds for a summary, most of it the model writing. Bullet points start to appear after about 14 seconds.
 
 **Search** (`python scripts/retrieval_check.py`, no language model needed): on ten questions, the right document is among the 3 passages the model sees for 10 of 10 with hybrid search, against 9 of 10 with meaning-only search. The miss was an exact product name ("Salesforce"), which keyword search catches. Off-topic questions ("Who won the 2022 World Cup?") score at most 0.154 similarity, against at least 0.501 for real questions, so the relevance cutoff sits at 0.30 and all four off-topic questions correctly find nothing.
 
@@ -157,7 +158,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-165 tests, about a minute, no language model needed. They cover the loaders, projects and isolation between them, folder scans and sync, hybrid search, band-table rows, citation checks, follow-ups, summaries, the CLI, and every view of the Streamlit app (with `AppTest`, including demo mode).
+173 tests, about a minute, no language model needed. They cover the loaders, projects and isolation between them, folder scans and sync, hybrid search, band-table rows, citation checks, follow-ups, summaries, the CLI, and every view of the Streamlit app (with `AppTest`, including demo mode).
 
 ## Project structure
 
@@ -188,8 +189,8 @@ tests/                       pytest suite
 
 - A 4-billion-parameter model on a laptop CPU is slower and less reliable than a large hosted model. The app makes it do less (a short prompt, a quoted line first, band rows worked out in code, checked citations, a figure check), but answers still deserve a glance at the source.
 - When a question is close in meaning to something in the project, the small model can stretch a document to fit. Asked "How much is my monthly rent?" in the software-company sample, it answered with the plan price per agent per month. The citation shows where the answer came from, which makes this easy to spot.
-- Follow-ups are recognised by their wording ("and...", "what about...", "it", or a question too short to stand alone). One that is worded like a new question is searched alone.
-- A summary takes 35 to 55 seconds on the test laptop, most of it the model writing. Bullet points stream in from about 14 seconds.
+- Follow-ups are recognised by their wording: "and..." or "what about...", a question too short to stand alone, or one with "it" or "they" that finds nothing by itself. A follow-up worded like a new question ("When does it end?" when it finds something alone) is searched alone, which avoids mixing unrelated questions together.
+- A summary took 24 to 57 seconds on the test laptop, most of it the model writing. Bullet points stream in from about 14 seconds.
 - A web lookup took about 30 to 45 seconds on the test laptop: 10 to 13 seconds to search and fetch pages, the rest for the model to read the longer web passages.
 - Folders are checked for changes when you open a project or click **Check for changes now**, not watched live.
 - Scanned PDFs (images without a text layer) are not read; there is no OCR.

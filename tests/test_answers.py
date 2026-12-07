@@ -79,16 +79,24 @@ def test_without_a_number_every_row_is_shown():
 
 # --- follow-up questions ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("question", ["What about on Growth?", "And how much is the deposit?",
-                                      "What fee would I pay if I cancel it in month 20?", "Enterprise?"])
+@pytest.mark.parametrize("question", ["What about on Growth?", "And how much is the deposit?", "Enterprise?"])
 def test_follow_ups_are_recognised(question):
     assert rag.is_follow_up(question)
 
 
-@pytest.mark.parametrize("question", ["How long are backups kept?", "Where is EU customer data stored?",
-                                      "Is there a late fee for rent?"])
+@pytest.mark.parametrize("question", [
+    "How long are backups kept?", "Where is EU customer data stored?", "Is there a late fee for rent?",
+    # "it" and "they" don't make a follow-up by themselves: standalone questions use them all the time
+    "How much does it cost to add an agent?", "When do customers get their service credits?",
+    "How do I claim it under warranty?", "Can these discounts be combined?", "Which integrations need the IT department?",
+])
 def test_questions_that_stand_alone_are_not_follow_ups(question):
     assert not rag.is_follow_up(question)
+
+
+def test_it_and_they_may_point_back():
+    assert rag.may_refer_back("Is it fixed for the whole term?") and rag.may_refer_back("They apply to Starter?")
+    assert not rag.may_refer_back("Which integrations need the IT department?")
 
 
 def test_a_chain_of_follow_ups_goes_back_to_the_question_that_stood_alone():
@@ -171,3 +179,27 @@ def test_a_citation_after_the_full_stop_stays_with_its_sentence():
     shown = passages(("Annual plans are refundable within 60 days.", "refund.txt"), ("Renewal is automatic.", "renewal.txt"))
     answer = "This is the refund policy. [1]\n*   Annual plans are refundable within 60 days. [1]\n*   Renewal is automatic. [2]"
     assert rag.repair_citations(answer, "Summarize the refund policy", shown) == answer
+
+
+def test_a_question_with_it_stands_alone_when_it_finds_passages_by_itself(project, llm):
+    project.add_bytes("leave.txt", LEAVE)
+    project.add_bytes("expenses.txt", EXPENSES)
+    history = [("How much annual leave do staff get?", "")]
+    found, tokens = project.ask_stream("When must it be submitted, an expense claim for client travel?", history=history)
+    list(tokens)
+    assert found[0].source == "expenses.txt" and "Earlier question" not in llm.prompts[-1]
+
+
+def test_a_question_with_it_that_finds_nothing_alone_uses_the_question_before(project, llm):
+    project.add_bytes("leave.txt", LEAVE)
+    project.add_bytes("expenses.txt", EXPENSES)
+    assert project.ask_stream("Is it paid?")[1] is None
+    found, tokens = project.ask_stream("Is it paid?", history=[("How much annual leave do staff get?", "")])
+    list(tokens)
+    assert found[0].source == "leave.txt" and "Earlier question in this chat" in llm.prompts[-1]
+
+
+def test_the_quoted_line_has_the_figure_a_how_much_question_wants():
+    lease = "3. Security deposit.\nThe tenant pays a deposit of $1,725.00 (1.5 months' rent) before moving in."
+    line = rag.best_lines("And how much is the deposit?", passages((lease, "lease.pdf")), 1)[0][0]
+    assert line.startswith("The tenant pays")

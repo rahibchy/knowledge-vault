@@ -237,21 +237,29 @@ def matching_rows(question: str, passages: list[Passage]) -> list[tuple[str, Pas
 # "What about on Growth?" means nothing alone. Worked out in code (an extra model call would cost seconds):
 # a question that leans on the one before is searched together with it.
 
-_FOLLOW_UP = re.compile(r"^\s*(?:and|but|also|or|so|then|what about|how about|what if|same for)\b|"
-                        r"\b(?:it|its|they|them|their|those|these|that one|this one)\b", re.I)
+_OPENER = re.compile(r"^\s*(?:and|but|also|or|so|then|what about|how about|what if|same for)\b", re.I)
+# Words that may point back ("cancel it in month 20"), but that standalone questions use all the time ("How much
+# does it cost to add an agent?"). Lower case only, so "IT department" doesn't count.
+_POINTER = re.compile(r"\b(?:it|its|they|them|their|those|these|that one|this one)\b")
 
 
 def is_follow_up(question: str) -> bool:
-    """Leans on the previous question: starts like "and..." or "what about...", refers back ("it", "they"), or
-    has too few words of its own to be searched alone."""
-    return bool(_FOLLOW_UP.search(question)) or len([w for w in terms(question) if len(w) > 2]) <= 1
+    """Clearly leans on the previous question: starts like "and..." or "what about...", or has too few words of
+    its own to be searched alone ("Enterprise?")."""
+    return bool(_OPENER.search(question)) or len([w for w in terms(question) if len(w) > 2]) <= 1
 
 
-def follow_up_context(question: str, history: list[tuple[str, str]]) -> str:
+def may_refer_back(question: str) -> bool:
+    """Uses a word like "it" or "they", which may or may not point to the previous question."""
+    return bool(_POINTER.search(question[:1].lower() + question[1:]))
+
+
+def follow_up_context(question: str, history: list[tuple[str, str]], refers_back: bool = False) -> str:
     """The earlier question(s) this one follows on from, or "" if it stands alone. `history` holds the chat's
-    (question, answer) pairs, oldest first. A chain ("rent?" / "and the deposit?" / "when is it returned?")
-    goes back to the question that stood alone."""
-    if not history or not is_follow_up(question):
+    (question, answer) pairs, oldest first; `refers_back` counts a question with "it" or "they" as a follow-up
+    (the caller decides, after searching it alone). A chain ("rent?" / "and the deposit?" / "and when is it
+    returned?") goes back to the question that stood alone."""
+    if not history or not (is_follow_up(question) or refers_back):
         return ""
     earlier = []
     for asked, _ in reversed(history[-3:]):
@@ -431,10 +439,15 @@ def unsupported_figures(answer: str, question: str, passages: list[Passage]) -> 
     return sorted(_figures(answer) - known)
 
 
+_WANTS_FIGURE = re.compile(r"\b(?:how much|how many|how long|how often|when|what date|deadline|fee|cost|price|"
+                           r"rate|percent|amount)\b", re.I)
+
+
 def best_lines(question: str, passages: list[Passage], limit: int = 2) -> list[tuple[str, Passage]]:
     """The lines that match the question best, quoted exactly from the documents. Shown instantly, before (or
     without) a language model."""
     words = set(terms(question))
+    wants_figure = bool(_WANTS_FIGURE.search(question))
     scored = []
     for p in passages:
         for line in re.split(r"(?<=[.!?])\s+|\n+", p.text):
@@ -443,7 +456,9 @@ def best_lines(question: str, passages: list[Passage], limit: int = 2) -> list[t
                 continue
             overlap = len(words & set(terms(line)))
             if overlap:
-                scored.append((overlap + p.score, line, p))
+                # "How much is the deposit?" wants "a deposit of $1,725.00", not the heading "Security deposit."
+                bonus = 0.5 if wants_figure and re.search(r"\d", line) else 0
+                scored.append((overlap + bonus + p.score, line, p))
     scored.sort(key=lambda item: item[0], reverse=True)
     seen, picked = set(), []
     for line, p, _ in matching_rows(question, passages):  # the row a number in the question falls in comes first
