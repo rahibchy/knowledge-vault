@@ -1,6 +1,7 @@
 """KnowledgeVault web app. Run with: streamlit run app.py"""
 
 import html
+import itertools
 import re
 import subprocess
 import sys
@@ -361,6 +362,8 @@ def render_answer(message: dict, project: Project, key: str) -> None:
         st.error(message["content"], icon=":material/error:")
         render_passages(passages, project, key)
         return
+    if message.get("web_query"):
+        st.caption(f':material/public: Searched {web.default_provider().name} for "{md_escape(message["web_query"])}"')
     if message.get("quotes"):
         st.caption(":material/format_quote: From your documents")
         render_quotes(message["quotes"])
@@ -401,7 +404,12 @@ def answer(project: Project, question: str, llm: LLM, status: Status, web_passag
         st.caption(":material/format_quote: From your documents")
         render_quotes(quotes)
     try:
-        text = st.write_stream(tokens)
+        # On a laptop CPU the model reads for several seconds before its first word: say so meanwhile.
+        noun = "passage" if len(passages) == 1 else "passages"
+        with st.spinner(f"Reading {len(passages)} {noun}..."):
+            tokens = iter(tokens)
+            first = next(tokens, "")
+        text = st.write_stream(itertools.chain([first], tokens))
     except Exception as error:  # model went away, rate limit, bad key...
         message = {"content": f"The language model returned an error: {error}", "error": True,
                    "retrieved": [p.to_dict() for p in passages]}
@@ -583,7 +591,7 @@ def view_ask() -> None:
                 st.markdown(message["content"])
             else:
                 render_answer(message, project, f"m{i}")
-                if i == len(messages) - 1 and status.ready:
+                if i == len(messages) - 1 and status.ready and not message.get("web_query"):
                     question = messages[i - 1]["content"] if i else ""
                     web_offer(project, question, f"m{i}")
 
@@ -608,10 +616,13 @@ def view_ask() -> None:
 
     clicked = None
     if documents and not messages and project.name in EXAMPLES:
-        clicked = st.pills("Try asking", EXAMPLES[project.name], key=f"example-{project.id}")
+        # A fresh key per question asked, so a pick from an earlier chat isn't sent again.
+        clicked = st.pills("Try asking", EXAMPLES[project.name],
+                           key=f"example-{project.id}-{st.session_state.get('asked', 0)}")
     question = st.chat_input(f"Ask about {project.name}", disabled=not documents) or clicked
     if question:
         st.session_state.pop("web_offer", None)
+        st.session_state.asked = st.session_state.get("asked", 0) + 1
         with st.chat_message("user", avatar=AVATARS["user"]):
             st.markdown(question)
         save_message(project, "user", {"content": question}, question)
@@ -634,7 +645,7 @@ def view_documents() -> None:
                    "Nothing is uploaded.")
         for folder in folders:
             left, right = st.columns([6, 1], vertical_alignment="center")
-            left.markdown(f":material/folder: `{md_escape(folder.path)}`")
+            left.markdown(f":material/folder: `{folder.path.replace('`', '')}`")
             if right.button("", icon=":material/close:", key=f"rm-folder-{folder.path}", type="tertiary",
                             help="Stop using this folder and remove what was indexed from it"):
                 removed = project.remove_folder(folder.path)
@@ -659,11 +670,18 @@ def view_documents() -> None:
             path = path_col.text_input("Folder", key="folder-path", placeholder=r"C:\Users\you\Documents\Thesis",
                                        label_visibility="collapsed").strip().strip('"')
             if path:
-                try:
-                    report = project.preview(path)
-                except (ValueError, PermissionError) as error:
-                    st.error(str(error), icon=":material/error:")
-                    report = None
+                # Scan once per folder, not on every click (ticking a box reruns the page).
+                cached = st.session_state.get("preview")
+                if not cached or cached[0] != (project.id, path):
+                    try:
+                        with st.spinner("Looking through the folder..."):
+                            cached = ((project.id, path), project.preview(path), "")
+                    except (ValueError, PermissionError) as error:
+                        cached = ((project.id, path), None, str(error))
+                    st.session_state.preview = cached
+                report, problem = cached[1], cached[2]
+                if problem:
+                    st.error(problem, icon=":material/error:")
                 if report:
                     minutes = report.estimated_seconds / 60
                     duration = "under a minute" if minutes < 1 else f"about {minutes:.0f} minutes"
@@ -684,6 +702,7 @@ def view_documents() -> None:
                                  disabled=not (report.files or approved)):
                         project.add_folder(report.root, approved=approved)
                         st.session_state["clear-folder-path"] = True
+                        st.session_state.pop("preview", None)
                         start_sync(project)
                         st.rerun()
 
@@ -726,17 +745,23 @@ def view_dates() -> None:
     st.caption("Dates in the next 90 days, found in this project's documents. Found without a language model, "
                "so check the source before relying on one.")
     upcoming = project.upcoming()
-    if not upcoming:
-        st.caption("No dates in the next 90 days.")
-        return
     today = date.today()
+    if not upcoming:
+        every = project.dates()
+        later = [d for d in every if d[0] > today]
+        upcoming = later[:6] or every[-6:]  # the next dates after that, or else the most recent ones
+        if not upcoming:
+            st.caption("No dates found in this project's documents yet.")
+            return
+        st.caption("Nothing in the next 90 days. " + ("The next dates found:" if later else "The most recent dates found:"))
     groups: dict[tuple, list] = {}  # one card per date and document
     for when, fact in upcoming:
         groups.setdefault((when, fact.source), []).append(fact)
     for (when, source), found in groups.items():
         days = (when - today).days
-        soon = "today" if days == 0 else "tomorrow" if days == 1 else f"in {days} days"
-        color = "red" if days <= 14 else "orange" if days <= 30 else "gray"
+        soon = ("today" if days == 0 else "tomorrow" if days == 1 else f"in {days} days" if days > 0
+                else f"{-days} days ago")
+        color = "red" if 0 <= days <= 14 else "orange" if 0 <= days <= 30 else "gray"
         with st.container(border=True):
             st.markdown(f"**{when:%d %B %Y}** :{color}-badge[{soon}]")
             for fact in found:

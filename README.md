@@ -53,7 +53,7 @@ The app opens in your browser. Click **Add the sample projects** to try it on tw
 
 | Model option | Setup |
 |---|---|
-| Ollama (default, fully local) | Install [Ollama](https://ollama.com). **Settings** recommends a model for your computer's memory and can download it: `gemma3:4b` (3.3 GB) for 8 to 24 GB of RAM. |
+| Ollama (default, fully local) | Install [Ollama](https://ollama.com). **Settings** recommends a model for your computer's memory and can download it: `gemma3:4b` (3.3 GB) for 6 to 24 GB of memory, `gemma3:1b` below that, `gemma3:12b` above. |
 | LM Studio (local) | Start its local server; loaded models show up in the list. |
 | Claude, OpenAI, Gemini, Groq, OpenRouter | Paste an API key in **Settings** (kept for that browser session only), or put it in `.env`. |
 | Anything else OpenAI-compatible | Choose *Other OpenAI-compatible API* and enter its base URL. |
@@ -102,10 +102,13 @@ question (in one project)
   -> meaning search (vectors) and keyword search (BM25) in this project only, fused by rank
   -> a passage needs similar meaning, or an exact match on a name, code or number in the question
   -> nothing left: "I couldn't find that in your documents" (the model is not called)
+  -> a number in the question ("uptime fell to 98%", "10 days late") is placed in the row of a band table it
+     falls in, worked out by code, not the model; that row is quoted first and pointed out to the model
   -> the best-matching line is shown at once, quoted from the document
   -> top 3 passages, trimmed to the lines that matter, go to the model with numbered citations
   -> the answer streams; only passages it cites are listed as sources; figures not in any source are flagged
   -> optional, if allowed and you approve the query: the web, ranked the same way, cited as web sources
+     (each Wikipedia article's opening summary is one candidate passage, since that is where its main facts are)
 ```
 
 ## Measured
@@ -114,7 +117,19 @@ All numbers come from this repository's scripts, run on a 2021 laptop (Intel i5-
 
 **Answers** (`python scripts/evaluate.py`): 44 questions with known answers, in `eval/`. Each answer is graded automatically on whether it contains the right facts, cites the right document, and refuses the 7 questions the documents can't answer.
 
-RESULTS_TABLE
+| | Previous version (v2) | This version |
+|---|---|---|
+| Work questions (30) | 29/30 | 29/30 |
+| Home questions (14) | not run (no home documents in v2) | 14/14 |
+| Off-topic questions refused | 4/4 | 7/7 |
+| Median seconds to first word, work questions | 11.7 | 6.5 to 8.5 |
+| Median seconds to full answer, work questions | 17.0 | 8.2 to 11.6 |
+
+Both versions used the same model and laptop, at temperature 0. The ranges are two runs of the same code; speed on a busy laptop varies. This version is faster because the model reads 3 passages trimmed to the lines that matter instead of 5 whole ones: on this CPU, reading the prompt takes longer than writing the answer.
+
+Before the band-table step, this version got three uptime questions wrong ("What credit applies if uptime drops to 98%?") that v2 got right, because the shorter passages gave the small model less to go on. With the step it answers all three.
+
+Both versions miss the same question: asked whether an annual plan can be refunded 90 days after signing, the model says yes, even though the code points it at "After 60 days, annual plans are not refundable". The figure check did not flag it, because the mistake is a yes/no and not a number. It wrongly flagged no right answers.
 
 **Search** (`python scripts/retrieval_check.py`, no language model needed): on ten questions, the right document is among the 3 passages the model sees for 10 of 10 with hybrid search, against 9 of 10 with meaning-only search. The miss was an exact product name ("Salesforce"), which keyword search catches. Off-topic questions ("Who won the 2022 World Cup?") score at most 0.154 similarity, against at least 0.501 for real questions, so the relevance cutoff sits at 0.30 and all four off-topic questions correctly find nothing.
 
@@ -127,7 +142,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-TESTS_LINE
+134 tests, about a minute, no language model needed. They cover the loaders, projects and isolation between them, folder scans and sync, hybrid search, band-table rows, the CLI, and every view of the Streamlit app (with `AppTest`, including demo mode).
 
 ## Project structure
 
@@ -138,7 +153,7 @@ knowledge_vault/
   crawler.py                 folder scan: what to read, what to skip, what needs approval
   storage.py                 SQLite: projects, folders, files, documents, keyword index, dates, chats
   store.py                   passages, ONNX embeddings with a cache, one Chroma collection per project
-  rag.py                     hybrid ranking, prompt, citations, figure check, quoted lines
+  rag.py                     hybrid ranking, band-table rows, prompt, citations, figure check, quoted lines
   facts.py                   date extraction
   web.py                     optional web search (Wikipedia by default; Brave Search or your own SearXNG) and page fetching
   hardware.py                model recommendation for this computer, model download, warm-up
@@ -155,7 +170,9 @@ tests/                       pytest suite
 
 ## Limitations and next steps
 
-- A 4-billion-parameter model on a laptop CPU is slower and less reliable than a large hosted model. The app makes it do less (a short prompt, a quoted line first, a figure check), but answers still deserve a glance at the source.
+- A 4-billion-parameter model on a laptop CPU is slower and less reliable than a large hosted model. The app makes it do less (a short prompt, a quoted line first, band rows worked out in code, a figure check), but answers still deserve a glance at the source.
+- When a question is close in meaning to something in the project, the small model can stretch a document to fit. Asked "How much is my monthly rent?" in the software-company sample, it answered with the plan price per agent per month. The citation shows where the answer came from, which makes this easy to spot.
+- A web lookup takes about 35 to 45 seconds on the test laptop: about 10 seconds to search and fetch pages, the rest for the model to read the longer web passages.
 - Folders are checked for changes when you open a project or click **Check for changes now**, not watched live.
 - Scanned PDFs (images without a text layer) are not read; there is no OCR.
 - The data folder is not encrypted. Use your operating system's disk encryption.

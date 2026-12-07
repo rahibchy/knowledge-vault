@@ -30,7 +30,8 @@ SENSITIVE_NAMES = re.compile(
     r"bank[ _-]?statement|credit[ _-]?card|medical|diagnos|prescription|health[ _-]?record|lab[ _-]?result|"
     r"tax[ _-]?return|\bp60\b|\bw-?2\b|payslip|pay[ _-]?stub|salary|birth[ _-]?certificate", re.I)
 
-SECONDS_PER_FILE = 0.4    # reading and splitting (measured on a laptop CPU)
+# Rough estimates for the preview (a laptop CPU); real speed depends on the files.
+SECONDS_PER_FILE = 0.4    # reading and splitting
 SECONDS_PER_MB = 3.0      # embedding the text
 
 

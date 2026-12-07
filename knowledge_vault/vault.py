@@ -25,6 +25,7 @@ SAMPLE_PROJECTS = {  # project name -> folder of sample documents
     "Lumen Desk (sample)": SAMPLES_DIR / "work",
 }
 CANDIDATES = 10  # passages each search method proposes before fusion
+WEB_CANDIDATES = 40  # web passages embedded per question
 
 
 @dataclass
@@ -302,15 +303,14 @@ class Project:
 
     # --- dates -----------------------------------------------------------------------------------
 
+    def dates(self) -> list[tuple[date, "facts.Fact"]]:
+        """Every date found in this project's documents, oldest first."""
+        return [(date.fromisoformat(f.value), f) for f in self.vault.db.facts(self.id, "date")]
+
     def upcoming(self, today: date | None = None, days: int = 90) -> list[tuple[date, "facts.Fact"]]:
         """Dates in the next `days` days found in this project's documents, soonest first."""
         today = today or date.today()
-        found = []
-        for fact in self.vault.db.facts(self.id, "date"):
-            value = date.fromisoformat(fact.value)
-            if 0 <= (value - today).days <= days:
-                found.append((value, fact))
-        return found
+        return [(when, fact) for when, fact in self.dates() if 0 <= (when - today).days <= days]
 
     # --- chats -----------------------------------------------------------------------------------
 
@@ -375,18 +375,30 @@ class Project:
         if not self.allow_web:
             raise PermissionError("Web lookup is off for this project. Turn it on in the project's settings.")
         provider = provider or web.default_provider()
-        candidates = []
+        summaries, candidates, fetched = [], [], 0
         for result in provider.search(query, pages * 2):
+            if fetched >= pages:
+                break
             page = web.fetch(result)
             if page is None:
                 continue
-            sections = loaders.load_html(page.html)
-            for chunk in build_chunks(sections, "web", web.domain(page.url)):
-                candidates.append((chunk.text, page))
-            if len({p.url for _, p in candidates}) >= pages:
-                break
-        if not candidates:
+            fetched += 1
+            # The result's own summary (an article's opening paragraphs, where the main facts are) always gets a
+            # chance, as one passage. Page passages that only repeat it are dropped.
+            text = web.summary(result.snippet)
+            known = web.sentences(text)
+            if text:
+                summaries.append((text, page))
+            for chunk in build_chunks(loaders.load_html(page.html), "web", web.domain(page.url)):
+                chunk_sentences = web.sentences(chunk.text)
+                if not chunk_sentences or len(chunk_sentences & known) * 2 < len(chunk_sentences):
+                    candidates.append((web.clean_text(chunk.text), page))
+        if not candidates and not summaries:
             return []
+        # A long page has hundreds of passages. Embed only those that share words with the question.
+        words = set(rag.terms(question)) | set(rag.terms(query))
+        candidates.sort(key=lambda c: len(words & set(rag.terms(c[0]))), reverse=True)
+        candidates = summaries + candidates[:WEB_CANDIDATES]
         query_vector = self.vault.embedder.query(question)
         vectors = self.vault.embedder.uncached([text for text, _ in candidates])  # web text is not kept
         scored = sorted(zip((cosine(query_vector, v) for v in vectors), candidates), key=lambda x: x[0], reverse=True)

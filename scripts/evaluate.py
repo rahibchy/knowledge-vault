@@ -15,6 +15,7 @@ This calls a real language model, so it takes a few minutes on a laptop CPU.
 
 import argparse
 import json
+import re
 import sys
 import tempfile
 import time
@@ -32,15 +33,46 @@ from knowledge_vault.vault import Vault  # noqa: E402
 PROJECTS = {"work": "Lumen Desk (sample)", "home": "Home (sample)"}
 
 
+def mentions(text: str, phrase: str) -> bool:
+    """Whole words only: "no" must not match inside "notice"."""
+    return re.search(rf"(?<!\w){re.escape(phrase.lower())}(?!\w)", text.lower()) is not None
+
+
 def grade(item: dict, text: str, cited_sources: set[str]) -> tuple[bool, bool]:
     if item.get("refuse"):
         refused = rag.is_refusal(text)
         return refused, refused
-    lowered = text.lower()
-    correct = not rag.is_refusal(text) and all(
-        any(option.lower() in lowered for option in group) for group in item["expect"]
-    )
+    correct = (not rag.is_refusal(text)
+               and all(any(mentions(text, option) for option in group) for group in item["expect"])
+               and not any(mentions(text, phrase) for phrase in item.get("reject", [])))
     return correct, bool(cited_sources & set(item["sources"]))
+
+
+def report(results: list[dict]) -> None:
+    answerable = [r for r in results if not r.get("refuse")]
+    refusals = [r for r in results if r.get("refuse")]
+    n = len(results)
+    print(f"\nCorrect:            {sum(r['correct'] for r in results)}/{n}")
+    print(f"  answerable:       {sum(r['correct'] for r in answerable)}/{len(answerable)}")
+    print(f"  refused when it should: {sum(r['correct'] for r in refusals)}/{len(refusals)}")
+    print(f"Cites the right document: {sum(r['cites_right'] for r in answerable)}/{len(answerable)}")
+    wrong = [r for r in answerable if not r["correct"]]
+    print(f"Wrong answers flagged by the figure check: {sum(bool(r.get('flagged')) for r in wrong)}/{len(wrong)}"
+          f"   (right answers wrongly flagged: {sum(bool(r.get('flagged')) for r in answerable if r['correct'])})")
+    times = sorted(r["first_word_s"] for r in results)
+    totals = sorted(r["total_s"] for r in results)
+    print(f"Median seconds to first word: {times[n // 2]:.1f}   to full answer: {totals[n // 2]:.1f}")
+
+
+def regrade(path: Path) -> None:
+    """Grade saved answers again (after changing the grader or the questions), without a model."""
+    questions = {q["q"]: q for f in sorted((ROOT / "eval").glob("questions*.json"))
+                 for q in json.loads(f.read_text(encoding="utf-8"))}
+    results = json.loads(path.read_text(encoding="utf-8"))
+    for r in results:
+        item = questions.get(r["q"], r)
+        r["correct"], r["cites_right"] = grade(item, r["answer"], set(r["cited"]))
+    report(results)
 
 
 def main() -> int:
@@ -49,7 +81,11 @@ def main() -> int:
     parser.add_argument("--model")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--limit", type=int, help="only the first N questions")
+    parser.add_argument("--regrade", type=Path, help="grade a saved --out file again, without a model")
     args = parser.parse_args()
+    if args.regrade:
+        regrade(args.regrade)
+        return 0
 
     settings = load_settings()
     model = replace(settings.model, provider=args.provider or settings.model.provider,
@@ -91,19 +127,7 @@ def main() -> int:
             if not correct:
                 print("        " + text.replace("\n", " ")[:220])
 
-    answerable = [r for r in results if not r.get("refuse")]
-    refusals = [r for r in results if r.get("refuse")]
-    n = len(results)
-    print(f"\nCorrect:            {sum(r['correct'] for r in results)}/{n}")
-    print(f"  answerable:       {sum(r['correct'] for r in answerable)}/{len(answerable)}")
-    print(f"  refused when it should: {sum(r['correct'] for r in refusals)}/{len(refusals)}")
-    print(f"Cites the right document: {sum(r['cites_right'] for r in answerable)}/{len(answerable)}")
-    wrong = [r for r in answerable if not r["correct"]]
-    print(f"Wrong answers flagged by the figure check: {sum(bool(r['flagged']) for r in wrong)}/{len(wrong)}"
-          f"   (right answers wrongly flagged: {sum(bool(r['flagged']) for r in answerable if r['correct'])})")
-    times = sorted(r["first_word_s"] for r in results)
-    totals = sorted(r["total_s"] for r in results)
-    print(f"Median seconds to first word: {times[n // 2]:.1f}   to full answer: {totals[n // 2]:.1f}")
+    report(results)
     if args.out:
         args.out.write_text(json.dumps(results, indent=2), encoding="utf-8")
     return 0

@@ -14,7 +14,7 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Protocol
 
-USER_AGENT = "Mozilla/5.0 (compatible; KnowledgeVault/3.0; +https://github.com/rahibchy/knowledge-vault)"
+USER_AGENT = "KnowledgeVault/3.0 (personal document assistant)"
 TIMEOUT = 8
 MAX_PAGE_BYTES = 2_000_000
 
@@ -39,6 +39,35 @@ class SearchProvider(Protocol):
     def search(self, query: str, limit: int) -> list[SearchResult]: ...
 
 
+_REFERENCE = re.compile(r"\s*\[\s*(?:\d{1,3}|[a-z]|note \d+|citation needed|nb \d+)\s*\]", re.I)
+
+
+def clean_text(text: str) -> str:
+    """Drop reference markers like "[ 79 ]" or "[citation needed]": the model would take them for citations."""
+    return _REFERENCE.sub("", text)
+
+
+SUMMARY_CHARS = 1500
+
+
+def summary(snippet: str, limit: int = SUMMARY_CHARS) -> str:
+    """A search result's summary as one passage, cut at the end of a sentence."""
+    text = "\n".join(p.strip() for p in clean_text(snippet).split("\n") if p.strip())
+    if len(text) <= limit:
+        return text
+    cut = max(text.rfind(". ", 0, limit), text.rfind(".\n", 0, limit))
+    return text[: cut + 1] if cut > 0 else text[:limit]
+
+
+def sentences(text: str) -> set[str]:
+    """Sentences with spacing normalised, to spot a page passage that repeats the summary."""
+    found = set()
+    for line in text.split("\n"):  # a heading on its own line isn't part of the next sentence
+        line = re.sub(r"\s+([,.;:!?])", r"\1", re.sub(r"\s+", " ", line))
+        found |= {s.strip().lower() for s in re.split(r"(?<=[.!?])\s+", line) if len(s.strip()) > 30}
+    return found
+
+
 def _get(url: str, data: bytes | None = None, limit: int = MAX_PAGE_BYTES,
          headers: dict | None = None) -> tuple[bytes, str]:
     if not url.startswith(("http://", "https://")):
@@ -55,11 +84,15 @@ class Wikipedia:
         self.base = f"https://{language}.wikipedia.org"
 
     def search(self, query: str, limit: int) -> list[SearchResult]:
-        params = {"action": "query", "list": "search", "srsearch": query, "srlimit": limit, "format": "json"}
+        """Each result's snippet is the article's opening summary as plain text: the part that states the main
+        facts ("Argentina won the final..."), which a page's own passages can bury under tables and lists."""
+        params = {"action": "query", "generator": "search", "gsrsearch": query, "gsrlimit": limit,
+                  "prop": "extracts", "exintro": 1, "explaintext": 1, "exlimit": "max", "format": "json"}
         body, _ = _get(f"{self.base}/w/api.php?" + urllib.parse.urlencode(params))
-        return [SearchResult(r["title"], f"{self.base}/wiki/" + urllib.parse.quote(r["title"].replace(" ", "_")),
-                             re.sub(r"<[^>]+>", "", r.get("snippet", "")))
-                for r in json.loads(body).get("query", {}).get("search", [])]
+        pages = sorted(json.loads(body).get("query", {}).get("pages", {}).values(), key=lambda p: p.get("index", 0))
+        return [SearchResult(p["title"], f"{self.base}/wiki/" + urllib.parse.quote(p["title"].replace(" ", "_")),
+                             p.get("extract", "").strip())
+                for p in pages]
 
 
 class Brave:

@@ -89,6 +89,11 @@ def fuse(vector_hits: list[Hit], keyword_hits: list[Hit], question: str, k: int,
     ]
 
 
+# A web summary states its facts in words the question may not share ("won" vs "were crowned the champions"),
+# so keyword trimming would cut them. Web lookups are already slow; reading a longer passage costs a few seconds.
+WEB_FOCUS = 1500
+
+
 def focus(text: str, question: str, limit: int = 450) -> str:
     """The part of a passage that matters for this question, so the model reads less (reading is the slow part
     on a laptop CPU). Short passages are kept whole; long ones keep their best-matching lines in order."""
@@ -115,18 +120,115 @@ INSTRUCTIONS = f"""Answer the question using only the numbered passages.
 
 Rules:
 - Use only facts stated in the passages. Do not use outside knowledge.
-- When a passage lists ranges or bands (for example "below 99% but at least 95%"), find the one range the number in the question falls into, and use only that line.- After each fact, cite its passage like [1].
+- When a passage lists ranges or bands, find the one range the number in the question falls into and use only that line (for example, a 7 kg parcel belongs in "over 5 kg up to 20 kg", not in "up to 5 kg").
+- After each fact, cite its passage like [1].
 - Answer in one to three sentences.
 - If the passages do not contain the answer, reply exactly: {NOT_FOUND}"""
+
+
+# --- ranges and limits, worked out in code -------------------------------------------------------
+# Small models often pick the wrong row of a table like "below 99% but at least 95%: 25% credit". When the
+# question contains a number, find the line whose range contains it, and tell the model which line applies.
+
+_N = r"[$£€]?(\d+(?:,\d{3})*(?:\.\d+)?)\s*(%?)"
+_BOUNDS = [  # (pattern, kind): how the question's number must relate to the stated bound
+    (re.compile(_N + r"\s*(?:to|-|–)\s*" + _N, re.I), "range"),
+    (re.compile(r"\b(?:below|under|less than|fewer than)\s+" + _N, re.I), "<"),
+    (re.compile(r"\b(?:up to|at most|no more than|within(?: the first)?)\s+" + _N, re.I), "<="),
+    (re.compile(r"\b(?:at least|minimum of)\s+" + _N, re.I), ">="),
+    (re.compile(r"\b(?:above|over|more than|after|beyond)\s+" + _N, re.I), ">"),
+]
+_QUESTION_NUMBER = re.compile(r"(?<![\w.])" + _N)
+
+
+def _number(text: str) -> float:
+    return float(text.replace(",", ""))
+
+
+def _unit(text: str, start: int, end: int) -> str:
+    """The word that names what a number counts: the next word ("10 days"), else the previous ("month 20")."""
+    after = re.match(r"\s*([A-Za-z]+)", text[end:])
+    before = re.search(r"([A-Za-z]+)\s*$", text[:start])
+    word = (after or before).group(1).lower() if (after or before) else ""
+    return word[:-1] if word.endswith("s") else word
+
+
+def _conditions(line: str, percent: bool, unit: str) -> list[tuple]:
+    """The numeric conditions a line states, in the question's unit (percent, days, months...)."""
+    found, taken = [], []
+    for pattern, kind in _BOUNDS:
+        for m in pattern.finditer(line):
+            if any(a < m.end() and m.start() < b for a, b in taken):
+                continue  # already part of a longer condition, e.g. "10% to 20%"
+            groups = m.groups()
+            is_percent = bool(groups[1] or groups[3]) if kind == "range" else bool(groups[1])
+            line_unit = _unit(line, m.start(), m.end())
+            if is_percent != percent or (not percent and unit and line_unit and line_unit != unit):
+                continue
+            found.append((kind, _number(groups[0]), _number(groups[2]) if kind == "range" else None))
+            taken.append((m.start(), m.end()))
+    return found
+
+
+def _holds(value: float, condition: tuple) -> bool:
+    kind, a, b = condition
+    return {"range": a <= value <= (b or a), "<": value < a, "<=": value <= a, ">=": value >= a, ">": value > a}[kind]
+
+
+def _lines(text: str) -> list[str]:
+    """Sentences and table rows. A PDF table often comes out as one line ("1 to 5 days No fee 6 to 15 days 5%
+    ..."): a line with several ranges is split before each one, giving one piece per row."""
+    lines = []
+    for line in re.split(r"\n+|(?<=[.!?])\s+(?=[A-Z])", text):
+        starts = [m.start() for m in _BOUNDS[0][0].finditer(line)]
+        cuts = [0] + starts[1:] if len(starts) >= 2 else [0]
+        lines += [line[a:b].strip() for a, b in zip(cuts, cuts[1:] + [len(line)])]
+    return [line for line in lines if line]
+
+
+def _touch(a: float, b: float) -> bool:
+    """Two limits meet: the same number, or neighbouring whole numbers ("1 to 5" then "6 to 15")."""
+    return a == b or (a.is_integer() and b.is_integer() and abs(a - b) == 1)
+
+
+def _bands(rows: list[tuple[str, list]]) -> list[tuple[str, list]]:
+    """Keep the rows that belong to one set of bands: each shares a limit with another row. A stray rule in the
+    same passage ("returned within 21 days", "cancel at least 30 days before renewal") isn't part of the table."""
+    limits = [{x for _, a, b in conditions for x in (a, b) if x is not None} for _, conditions in rows]
+    return [row for i, row in enumerate(rows)
+            if any(_touch(a, b) for j, other in enumerate(limits) if j != i for a in limits[i] for b in other)]
+
+
+def matching_rows(question: str, passages: list[Passage]) -> list[tuple[str, Passage, str]]:
+    """(line, passage, number) for each number in the question that falls in exactly one stated range.
+    Only for real tables of ranges: the passage needs at least two lines with conditions in the same unit
+    (percent, days, months...), so "month 20" never lands in "more than 12 GB"."""
+    matches, seen = [], set()
+    for m in _QUESTION_NUMBER.finditer(question):
+        value, percent = _number(m.group(1)), bool(m.group(2))
+        unit = "" if percent else _unit(question, m.start(), m.end())
+        for p in passages:
+            rows = _bands([(line, conditions) for line in _lines(p.text)
+                           if (conditions := _conditions(line, percent, unit))])
+            hits = [line for line, conditions in rows if all(_holds(value, c) for c in conditions)]
+            if len(rows) >= 2 and len(hits) == 1 and hits[0] not in seen:
+                seen.add(hits[0])
+                word = re.match(r"\s*([A-Za-z]+)", question[m.end():])
+                label = m.group(0).strip() + (f" {word.group(1)}" if word and unit else "")
+                matches.append((hits[0], p, label))
+    return matches[:2]
 
 
 def build_prompt(question: str, passages: list[Passage]) -> str:
     # The fixed instructions come first, so a local server can reuse its cache of them between questions.
     context = "\n\n".join(
-        f"[{p.number}] ({p.label}{', from the web' if p.origin == 'web' else ''})\n{focus(p.text, question)}"
+        f"[{p.number}] ({p.label}{', from the web' if p.origin == 'web' else ''})\n"
+        f"{focus(p.text, question, WEB_FOCUS if p.origin == 'web' else 450)}"
         for p in passages
     )
-    return f"{INSTRUCTIONS}\n\nPassages:\n{context}\n\nQuestion: {question}\n\nAnswer:"
+    notes = "".join(f'\nNote: for {number}, the rule that applies is this line of [{p.number}], not the others: "{line}"'
+                    for line, p, number in matching_rows(question, passages))
+    return f"{INSTRUCTIONS}\n\nPassages:\n{context}\n{notes}\n\nQuestion: {question}\n\nAnswer:"
 
 
 def is_refusal(answer: str) -> bool:
@@ -190,7 +292,12 @@ def best_lines(question: str, passages: list[Passage], limit: int = 2) -> list[t
                 scored.append((overlap + p.score, line, p))
     scored.sort(key=lambda item: item[0], reverse=True)
     seen, picked = set(), []
+    for line, p, _ in matching_rows(question, passages):  # the row a number in the question falls in comes first
+        seen.add(line)
+        picked.append((line, p))
     for _, line, p in scored:
+        if len(picked) >= limit:
+            break
         if line not in seen:
             seen.add(line)
             picked.append((line, p))

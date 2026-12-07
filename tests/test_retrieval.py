@@ -243,6 +243,39 @@ def test_web_passages_alone_are_enough_to_ask_the_model(online, llm):
     assert llm.prompts
 
 
+class SummarySearch(FakeSearch):
+    """Like Wikipedia: the result carries the article's opening summary, which the page repeats."""
+
+    def search(self, query, limit):
+        self.queries.append(query)
+        return [web.SearchResult("Leave rules", "https://www.example.test/leave",
+                                 "Staff receive twenty five days of annual leave per year in the Netherlands. [ 12 ]\n"
+                                 "Leave is booked through the staff portal at least two weeks ahead. [citation needed]")]
+
+
+def test_web_summary_is_one_passage_and_the_page_does_not_repeat_it(online):
+    found = online.web_passages("annual leave days", "How many days of annual leave per year?", SummarySearch())
+
+    assert len(found) == 1                       # the page's own passage repeated the summary
+    assert "two weeks ahead" in found[0].text    # the whole summary, not one paragraph
+    assert "[ 12 ]" not in found[0].text and "citation needed" not in found[0].text
+
+
+def test_web_summary_is_cut_at_a_sentence_and_reference_marks_go():
+    assert web.clean_text("France won in 2018 [ 79 ] and [a] again [note 3].") == "France won in 2018 and again."
+    text = web.summary("First sentence here. " * 100, limit=100)
+    assert len(text) <= 100 and text.endswith(".")
+
+
+def test_web_passages_are_read_whole_but_documents_are_trimmed():
+    long = "Opening line about the topic. " + "Filler sentence with nothing useful. " * 30 + "Argentina won the final."
+    assert 450 < len(long) < rag.WEB_FOCUS
+    web_prompt = rag.build_prompt("Who won?", [rag.Passage(1, long, "a", "", 0.9, "web", "https://x.test")])
+    assert web_prompt.count("Filler sentence") == 30
+    document_prompt = rag.build_prompt("Who won?", [rag.Passage(1, long, "a", "", 0.9)])
+    assert document_prompt.count("Filler sentence") < 30
+
+
 def test_suggest_query_strips_personal_pronouns():
     assert web.suggest_query("How many days of my annual leave do I get?") == "How many days of annual leave do get"
     assert web.suggest_query("What is our refund policy?") == "What is refund policy"
