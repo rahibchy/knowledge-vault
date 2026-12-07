@@ -17,7 +17,8 @@ from . import crawler, facts, loaders, rag, web
 from .config import Settings, load_settings
 from .llm import LLM, ModelConfig
 from .storage import Database, DocumentRecord, FileRecord, FolderRecord, ProjectRecord, now
-from .store import CachedEmbedder, cosine, Embedder, MiniLMEmbedder, VectorStore, build_chunks, embedding_text, location
+from .store import (CHUNK_SIZE, CachedEmbedder, cosine, Embedder, MiniLMEmbedder, VectorStore, build_chunks,
+                    embedding_text, location)
 
 SAMPLES_DIR = Path(__file__).resolve().parent.parent / "samples"
 SAMPLE_PROJECTS = {  # project name -> folder of sample documents
@@ -26,6 +27,7 @@ SAMPLE_PROJECTS = {  # project name -> folder of sample documents
 }
 CANDIDATES = 10  # passages each search method proposes before fusion
 WEB_CANDIDATES = 40  # web passages embedded per question
+SUMMARY_CHARS = 3000  # text read for a summary: about 10 to 15 seconds on a laptop CPU
 
 
 @dataclass
@@ -348,23 +350,56 @@ class Project:
         return rag.fuse(vector_hits, ordered_keyword_hits, question, k or self.vault.settings.top_k,
                         self.vault.settings.min_relevance)
 
-    def ask(self, question: str, llm=None, extra: list[rag.Passage] | None = None) -> Answer:
-        passages, tokens = self.ask_stream(question, llm, extra)
+    def ask(self, question: str, llm=None, extra: list[rag.Passage] | None = None,
+            history: list[tuple[str, str]] | None = None) -> Answer:
+        passages, tokens = self.ask_stream(question, llm, extra, history)
         if tokens is None:
             return Answer(rag.NOT_FOUND)
-        text = rag.clean("".join(tokens))
+        text = rag.finish("".join(tokens), question, passages)
         return Answer(text, rag.cited(text, passages), passages)
 
-    def ask_stream(self, question: str, llm=None, extra: list[rag.Passage] | None = None
-                   ) -> tuple[list[rag.Passage], Iterator[str] | None]:
+    def ask_stream(self, question: str, llm=None, extra: list[rag.Passage] | None = None,
+                   history: list[tuple[str, str]] | None = None) -> tuple[list[rag.Passage], Iterator[str] | None]:
         """Passages now, answer tokens as they arrive (None if nothing relevant was found).
-        `extra` adds passages from elsewhere (the web), numbered after the documents' own."""
-        passages = self.retrieve(question)
+        `extra` adds passages from elsewhere (the web), numbered after the documents' own. `history` holds the
+        chat's earlier (question, answer) pairs, so a follow-up like "what about on Growth?" can be answered."""
+        llm = llm or self.vault.llm
+        if not extra and (document := self.summary_document(question)):
+            passages = self.document_passages(document)
+            if passages:
+                return passages, llm.stream(rag.build_summary_prompt(document.filename, passages))
+        earlier = rag.follow_up_context(question, history or [])
+        passages = self.retrieve(f"{earlier} {question}" if earlier else question)
         for p in extra or []:
             passages.append(rag.Passage(len(passages) + 1, p.text, p.source, p.where, p.score, p.origin, p.url))
         if not passages:  # nothing relevant: say so without calling the model or inventing sources
             return [], None
-        return passages, (llm or self.vault.llm).stream(rag.build_prompt(question, passages))
+        return passages, llm.stream(rag.build_prompt(question, passages, earlier))
+
+    # --- summaries -------------------------------------------------------------------------------
+
+    def summary_document(self, question: str) -> DocumentRecord | None:
+        """The document a "summarize my tax letter" request names, if it names exactly one."""
+        documents = self.documents()
+        target = rag.summary_target(question, [(d.id, d.filename) for d in documents])
+        return next((d for d in documents if d.id == target), None)
+
+    def document_passages(self, document: DocumentRecord, budget: int = SUMMARY_CHARS) -> list[rag.Passage]:
+        """A document's text in order, for a summary. A long one is sampled evenly from start to end, so the
+        summary covers all of it within what a laptop reads in a few seconds."""
+        texts = self.index.read([f"{document.id}:{i}" for i in range(document.chunks)])
+        if not texts:
+            return []
+        count = max(1, budget // CHUNK_SIZE)
+        if sum(len(t) for t, _ in texts) > budget and len(texts) > count:
+            step = (len(texts) - 1) / max(1, count - 1)
+            texts = [texts[round(i * step)] for i in range(count)] if count > 1 else texts[:1]
+        passages, previous = [], ""
+        for text, metadata in texts:
+            shown = _without_overlap(previous, text)
+            previous = text
+            passages.append(rag.Passage(len(passages) + 1, shown, document.filename, location(metadata), 1.0))
+        return passages
 
     # --- the web (optional) ----------------------------------------------------------------------
 
@@ -420,6 +455,14 @@ class Project:
             return ImportResult(passage.source, "error", "The page could not be downloaded again.")
         name = re.sub(r"[^\w.-]+", "-", f"{web.domain(page.url)}-{passage.where}")[:80].strip("-") + ".html"
         return self.add_bytes(name, page.html)
+
+
+def _without_overlap(previous: str, text: str) -> str:
+    """Neighbouring passages share up to CHUNK_OVERLAP characters. Don't make the model read them twice."""
+    for size in range(min(len(previous), len(text), 300), 20, -1):
+        if previous.endswith(text[:size]):
+            return text[size:].lstrip()
+    return text
 
 
 def copy_samples(target: Path) -> None:

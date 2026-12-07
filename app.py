@@ -217,6 +217,12 @@ def browse_for_folder() -> str:
 
 # --- chats (saved in the vault, or in the browser session for the online demo) -----------------------
 
+def chat_history(messages: list[dict]) -> list[tuple[str, str]]:
+    """The chat's (question, answer) pairs, so a follow-up question can be understood."""
+    return [(q["content"], a.get("content", "")) for q, a in zip(messages, messages[1:])
+            if q["role"] == "user" and a["role"] == "assistant"]
+
+
 def chat_messages(project: Project) -> list[dict]:
     chat_id = st.session_state.chat_id
     if chat_id is None:
@@ -383,7 +389,7 @@ def render_answer(message: dict, project: Project, key: str) -> None:
         st.caption(f":material/neurology: Answered by {message['model']} from your documents{where}")
 
 
-def answer(project: Project, question: str, llm: LLM, status: Status, web_passages=None) -> dict:
+def answer(project: Project, question: str, llm: LLM, status: Status, web_passages=None, history=None) -> dict:
     """Answer in the open chat bubble and return the message to save."""
     if not status.ready:
         passages = project.retrieve(question)
@@ -392,14 +398,15 @@ def answer(project: Project, question: str, llm: LLM, status: Status, web_passag
         render_answer(message, project, "live")
         return message
 
-    passages, tokens = project.ask_stream(question, llm=llm, extra=web_passages)
+    passages, tokens = project.ask_stream(question, llm=llm, extra=web_passages, history=history)
     if tokens is None:
         message = {"content": rag.NOT_FOUND, "not_found": True}
         render_answer(message, project, "live")
         return message
 
+    summary = not web_passages and project.summary_document(question) is not None  # no single line sums it up
     quotes = [{"line": line, "label": p.label} for line, p in rag.best_lines(question, passages, 1)
-              if p.origin == "document"] if not web_passages else []
+              if p.origin == "document"] if not web_passages and not summary else []
     if quotes:
         st.caption(":material/format_quote: From your documents")
         render_quotes(quotes)
@@ -416,7 +423,7 @@ def answer(project: Project, question: str, llm: LLM, status: Status, web_passag
         render_answer(message, project, "live")
         return message
 
-    text = rag.clean(text)
+    text = rag.finish(text, question, passages)
     cited = rag.cited(text, passages)
     message = {"content": text, "quotes": quotes, "cited": [p.to_dict() for p in cited],
                "retrieved": [] if rag.is_refusal(text) else [p.to_dict() for p in passages],
@@ -593,7 +600,8 @@ def view_ask() -> None:
                 render_answer(message, project, f"m{i}")
                 if i == len(messages) - 1 and status.ready and not message.get("web_query"):
                     question = messages[i - 1]["content"] if i else ""
-                    web_offer(project, question, f"m{i}")
+                    earlier = rag.follow_up_context(question, chat_history(messages[:i - 1])) if i else ""
+                    web_offer(project, f"{earlier} {question}".strip(), f"m{i}")  # "what about X?" alone means little
 
     offer = st.session_state.get("web_offer")
     if offer and offer.get("go"):
@@ -627,7 +635,7 @@ def view_ask() -> None:
             st.markdown(question)
         save_message(project, "user", {"content": question}, question)
         with st.chat_message("assistant", avatar=AVATARS["assistant"]):
-            message = answer(project, question, llm, status)
+            message = answer(project, question, llm, status, history=chat_history(messages))
         save_message(project, "assistant", message)
         st.rerun()
 

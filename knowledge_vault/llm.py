@@ -9,6 +9,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 
 SYSTEM_PROMPT = "You are a careful assistant that answers strictly from the provided passages and cites them."
+LOCAL_MAX_TOKENS = 400  # answers are 1 to 3 sentences, summaries up to 6 bullet points
+KEEP_ALIVE = "30m"
 
 
 @dataclass(frozen=True)
@@ -150,13 +152,21 @@ class LLM:
         if self.config.spec.kind == "anthropic":
             yield from self._stream_claude(prompt)
             return
+        local = {}
+        if self.config.spec.local:
+            # Local models answer more accurately and consistently without sampling randomness, and a cap stops a
+            # rare runaway answer from holding the CPU for a minute. (Hosted providers keep their defaults: some
+            # of their models accept no other temperature.)
+            local = {"temperature": 0, "max_tokens": LOCAL_MAX_TOKENS}
+        if self.config.provider == "ollama":
+            # Each request sets how long Ollama keeps the model loaded (5 minutes unless told otherwise).
+            # Reloading it costs about 7 seconds on a laptop, so keep it for half an hour of quiet.
+            local["extra_body"] = {"keep_alive": KEEP_ALIVE}
         response = self._openai().chat.completions.create(
             model=self.config.model,
             messages=[{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
             stream=True,
-            # Local models answer more accurately and consistently without sampling randomness. (Hosted
-            # providers keep their defaults: some of their models accept no other temperature.)
-            **({"temperature": 0} if self.config.spec.local else {}),
+            **local,
         )
         for event in response:
             if event.choices and event.choices[0].delta.content:

@@ -10,10 +10,10 @@ import textwrap
 from dataclasses import replace
 
 from .llm import PROVIDERS
-from .rag import NOT_FOUND, best_lines, unsupported_figures
+from .rag import NOT_FOUND, best_lines, cited, finish, unsupported_figures
 
 
-def _print_answer(project, llm, question: str) -> None:
+def _print_answer(project, llm, question: str, history: list | None = None) -> None:
     status = llm.status()
     if not status.ready:
         print(f"\n(No language model available: {status.message})")
@@ -26,19 +26,22 @@ def _print_answer(project, llm, question: str) -> None:
             print(textwrap.indent(textwrap.shorten(p.text, 400), "    "))
         return
 
-    passages = project.retrieve(question)
-    for line, p in best_lines(question, passages, 1):
+    passages, tokens = project.ask_stream(question, llm=llm, history=history)
+    for line, p in best_lines(question, passages, 1):  # quoted from the documents at once, before the model answers
         print(f'\n  "{line}"\n      ({p.label})')
-    answer = project.ask(question, llm=llm)
-    print("\n" + answer.text)
-    if answer.cited:
+    text = finish("".join(tokens), question, passages) if tokens is not None else NOT_FOUND
+    print("\n" + text)
+    if history is not None:
+        history.append((question, text))
+    sources = cited(text, passages)
+    if sources:
         print("\nSources:")
-        for p in answer.cited:
+        for p in sources:
             print(f"  [{p.number}] {p.label}")
-    elif answer.retrieved and answer.text != NOT_FOUND:
+    elif passages and text != NOT_FOUND:
         print("\n(The model cited no passage. Context it was given: "
-              + ", ".join(sorted({p.label for p in answer.retrieved})) + ")")
-    odd = unsupported_figures(answer.text, question, answer.retrieved)
+              + ", ".join(sorted({p.label for p in passages})) + ")")
+    odd = unsupported_figures(text, question, passages)
     if odd:
         print(f"\nCheck this answer: {', '.join(odd)} does not appear in the sources.")
 
@@ -239,6 +242,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     print(f"Ask about the documents in '{project.name}'. Type 'exit' to quit.")
+    history: list[tuple[str, str]] = []  # follow-ups ("and on Growth?") build on the questions before them
     while True:
         try:
             question = input("\n> ").strip()
@@ -247,7 +251,7 @@ def main(argv: list[str] | None = None) -> int:
         if question.lower() in {"exit", "quit"}:
             break
         if question:
-            _print_answer(project, llm, question)
+            _print_answer(project, llm, question, history)
     return 0
 
 

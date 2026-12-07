@@ -208,10 +208,10 @@ def _bands(rows: list[tuple[str, list]]) -> list[tuple[str, list]]:
             if any(_touch(a, b) for j, other in enumerate(limits) if j != i for a in limits[i] for b in other)]
 
 
-def matching_rows(question: str, passages: list[Passage]) -> list[tuple[str, Passage, str]]:
-    """(line, passage, number) for each number in the question that falls in exactly one stated range.
-    Only for real tables of ranges: the passage needs at least two lines with conditions in the same unit
-    (percent, days, months...), so "month 20" never lands in "more than 12 GB"."""
+def _row_matches(question: str, passages: list[Passage]) -> list[tuple[str, Passage, str, list[str]]]:
+    """(row, passage, number, the table's other rows) for each number in the question that falls in exactly one
+    stated range. Only for real tables of ranges: the passage needs at least two lines with conditions in the same
+    unit (percent, days, months...), so "month 20" never lands in "more than 12 GB"."""
     matches, seen = [], set()
     for m in _QUESTION_NUMBER.finditer(question):
         value, percent = _number(m.group(1)), bool(m.group(2))
@@ -224,20 +224,107 @@ def matching_rows(question: str, passages: list[Passage]) -> list[tuple[str, Pas
                 seen.add(hits[0])
                 word = re.match(r"\s*([A-Za-z]+)", question[m.end():])
                 label = m.group(0).strip() + (f" {word.group(1)}" if word and unit else "")
-                matches.append((hits[0], p, label))
+                matches.append((hits[0], p, label, [line for line, _ in rows if line != hits[0]]))
     return matches[:2]
 
 
-def build_prompt(question: str, passages: list[Passage]) -> str:
+def matching_rows(question: str, passages: list[Passage]) -> list[tuple[str, Passage, str]]:
+    """(row, passage, number) for each number in the question that falls in exactly one row of a table."""
+    return [(line, p, label) for line, p, label, _ in _row_matches(question, passages)]
+
+
+# --- follow-up questions -------------------------------------------------------------------------
+# "What about on Growth?" means nothing alone. Worked out in code (an extra model call would cost seconds):
+# a question that leans on the one before is searched together with it.
+
+_FOLLOW_UP = re.compile(r"^\s*(?:and|but|also|or|so|then|what about|how about|what if|same for)\b|"
+                        r"\b(?:it|its|they|them|their|those|these|that one|this one)\b", re.I)
+
+
+def is_follow_up(question: str) -> bool:
+    """Leans on the previous question: starts like "and..." or "what about...", refers back ("it", "they"), or
+    has too few words of its own to be searched alone."""
+    return bool(_FOLLOW_UP.search(question)) or len([w for w in terms(question) if len(w) > 2]) <= 1
+
+
+def follow_up_context(question: str, history: list[tuple[str, str]]) -> str:
+    """The earlier question(s) this one follows on from, or "" if it stands alone. `history` holds the chat's
+    (question, answer) pairs, oldest first. A chain ("rent?" / "and the deposit?" / "when is it returned?")
+    goes back to the question that stood alone."""
+    if not history or not is_follow_up(question):
+        return ""
+    earlier = []
+    for asked, _ in reversed(history[-3:]):
+        earlier.insert(0, asked)
+        if not is_follow_up(asked):
+            break
+    return " ".join(earlier)
+
+
+# --- summaries of one document ---------------------------------------------------------------------
+
+_SUMMARY = re.compile(r"\b(?:summari[sz]e|summary|sum up|overview|tl;?dr|key points|main points|gist)\b", re.I)
+_NOT_A_NAME = {"summarize", "summarise", "summary", "sum", "overview", "key", "points", "main", "gist", "give",
+               "document", "file", "doc", "pdf", "please", "short", "brief", "quick", "tl;dr", "tldr"}
+
+
+def _name_words(filename: str) -> set[str]:
+    stem = filename.rsplit(".", 1)[0].lower()
+    return {w for w in re.split(r"[\W_]+", stem) if len(w) > 1 and w not in STOPWORDS}
+
+
+def summary_target(question: str, documents: list[tuple[str, str]]) -> str | None:
+    """The id of the document a "summarize my tax letter" question names, if it names exactly one.
+    `documents` holds (id, filename) pairs."""
+    if not _SUMMARY.search(question):
+        return None
+    words = {w.rstrip("s") for w in terms(question) if w not in _NOT_A_NAME}
+    scored = sorted(((len(words & {w.rstrip("s") for w in _name_words(name)}), doc_id) for doc_id, name in documents),
+                    reverse=True)
+    if not scored or scored[0][0] == 0 or (len(scored) > 1 and scored[1][0] == scored[0][0]):
+        return None
+    return scored[0][1]
+
+
+SUMMARY_INSTRUCTIONS = """Summarize the document in the numbered passages for its owner.
+
+Rules:
+- Use only facts stated in the passages. Do not use outside knowledge.
+- Write 3 to 5 bullet points of at most 20 words each: first what the document is, then its key amounts, dates,
+  deadlines and conditions, with the exact figures.
+- Start with the first bullet point. No introduction, no headings.
+- After each point, cite its passage like [1]."""
+
+
+def build_summary_prompt(filename: str, passages: list[Passage]) -> str:
+    context = "\n\n".join(f"[{p.number}] ({p.label})\n{p.text}" for p in passages)
+    return f"{SUMMARY_INSTRUCTIONS}\n\nDocument: {filename}\n\nPassages:\n{context}\n\nSummary:"
+
+
+def build_prompt(question: str, passages: list[Passage], earlier: str = "") -> str:
+    """`earlier`: the question(s) this one follows on from, if any."""
+    # When a number in the question falls in one row of a table, the table's other rows are left out of what the
+    # model reads: a small model told which row applies still sometimes answers from another one.
+    matches = _row_matches(question, passages)
+    keep = {line for line, *_ in matches}
+    left_out: dict[int, list[str]] = {}
+    for _, p, _, others in matches:
+        left_out.setdefault(p.number, []).extend(row for row in others if row not in keep)
+
+    def shown(p: Passage) -> str:
+        text = p.text
+        for row in left_out.get(p.number, []):
+            text = text.replace(row, "")
+        return focus(text, question, WEB_FOCUS if p.origin == "web" else 450)
+
     # The fixed instructions come first, so a local server can reuse its cache of them between questions.
     context = "\n\n".join(
-        f"[{p.number}] ({p.label}{', from the web' if p.origin == 'web' else ''})\n"
-        f"{focus(p.text, question, WEB_FOCUS if p.origin == 'web' else 450)}"
-        for p in passages
+        f"[{p.number}] ({p.label}{', from the web' if p.origin == 'web' else ''})\n{shown(p)}" for p in passages
     )
-    notes = "".join(f'\nNote: for {number}, the rule that applies is this line of [{p.number}], not the others: "{line}"'
-                    for line, p, number in matching_rows(question, passages))
-    return f"{INSTRUCTIONS}\n\nPassages:\n{context}\n{notes}\n\nQuestion: {question}\n\nAnswer:"
+    notes = "".join(f'\nNote: {number} falls in this row of [{p.number}], so it is the rule that applies (the '
+                    f"table's other rows are left out): \"{line}\"" for line, p, number, _ in matches)
+    asked = f"Earlier question in this chat: {earlier}\nQuestion: {question}" if earlier else f"Question: {question}"
+    return f"{INSTRUCTIONS}\n\nPassages:\n{context}\n{notes}\n\n{asked}\n\nAnswer:"
 
 
 def is_refusal(answer: str) -> bool:
@@ -261,6 +348,64 @@ def cited(answer: str, passages: list[Passage]) -> list[Passage]:
         return []
     numbers = {int(n) for group in re.findall(r"\[([\d,\s]+)\]", answer) for n in re.findall(r"\d+", group)}
     return [p for p in passages if p.number in numbers]
+
+
+def finish(answer: str, question: str, passages: list[Passage]) -> str:
+    """The model's answer, tidied: a stray "couldn't find" line removed and citations checked."""
+    return repair_citations(clean(answer), question, passages)
+
+
+_CITATION = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
+
+
+def repair_citations(answer: str, question: str, passages: list[Passage]) -> str:
+    """Small models cite passages that don't exist ("[10]" when there are three) or the wrong one. Each claim's
+    figures (amounts, percentages, dates) are checked against the passages: a citation whose passage lacks them
+    moves to the one document that has them, a citation to no passage is dropped, and a claim with figures but no
+    citation gets one when only one document holds those figures. Claims nothing can confirm are left alone."""
+    if not passages or is_refusal(answer):
+        return answer
+    figures = {p.number: _figures(p.text) for p in passages}
+    words = {p.number: set(terms(p.text)) for p in passages}
+    asked = _figures(question)
+
+    def best(claim: str, cited: list[int]) -> list[int]:
+        need = _figures(claim) - asked
+        if need:
+            if cited and need <= set().union(*(figures[n] for n in cited)):
+                return cited
+            holders = [p for p in passages if need <= figures[p.number]]
+            if holders and len({p.source for p in holders}) == 1:
+                return [holders[0].number]
+            return cited
+        if cited:
+            return cited
+        claim_words = set(terms(claim))
+        overlap = sorted(((len(claim_words & words[p.number]), p.number) for p in passages), reverse=True)
+        if overlap[0][0] >= 2 and (len(overlap) == 1 or overlap[0][0] > overlap[1][0]):
+            return [overlap[0][1]]
+        return []
+
+    out = []
+    # Sentences and lines, keeping a citation written after the full stop ("... policy. [1]") with its sentence.
+    for sentence in re.split(r"(?<=[.!?])(?=\s)(?![ \t]*\[\d)|(?=\n)", answer):
+        groups = list(_CITATION.finditer(sentence))
+        if not groups:
+            if _figures(sentence) - asked and (numbers := best(sentence, [])):
+                body = sentence.rstrip()
+                end = len(body) - 1 if body[-1:] in ".!?" else len(body)
+                sentence = f"{body[:end]} [{numbers[0]}]{body[end:]}{sentence[len(body):]}"
+            out.append(sentence)
+            continue
+        rebuilt, start = "", 0
+        for m in groups:
+            before = sentence[start:m.start()]
+            cited = [n for n in dict.fromkeys(int(x) for x in re.findall(r"\d+", m.group(1))) if n in figures]
+            numbers = best(before if before.strip() else sentence, cited)
+            rebuilt += f"{before}[{', '.join(map(str, numbers))}]" if numbers else before.rstrip()
+            start = m.end()
+        out.append(rebuilt + sentence[start:])
+    return "".join(out)
 
 
 _FIGURE = re.compile(r"[$£€]?\d[\d,]*(?:\.\d+)?\s?%?")

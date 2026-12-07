@@ -1,0 +1,18 @@
+[
+  {"project": "home", "q": "What late fee applies if I pay my rent 3 days late?", "expect": [["no fee", "no late fee", "nothing", "free"]], "sources": ["apartment-lease.pdf"], "reject": ["$57.50", "$115"]},
+  {"project": "home", "q": "How much is the late fee if my rent is 20 days late?", "expect": [["10%", "115"]], "sources": ["apartment-lease.pdf"], "reject": ["$57.50"]},
+  {"project": "home", "q": "What happens if my rent is 40 days late?", "expect": [["default"]], "sources": ["apartment-lease.pdf"]},
+  {"project": "home", "q": "What early termination fee do I pay if I cancel my phone contract in month 15?", "expect": [["50%"]], "sources": ["mobile-phone-contract.docx"], "reject": ["80%"]},
+  {"project": "work", "q": "Can I get a refund on an annual plan 30 days after signing?", "expect": [["yes", "prorated"]], "sources": ["refund-and-cancellation-policy.txt"], "reject": ["not refundable"]},
+  {"project": "work", "q": "Can I get a refund on an annual plan 61 days after signing?", "expect": [["no", "not refundable", "not eligible", "cannot"]], "sources": ["refund-and-cancellation-policy.txt"], "reject": ["yes"]},
+  {"project": "work", "q": "What service credit applies if uptime is 96%?", "expect": [["25%"]], "sources": ["service-level-agreement.pdf"]},
+  {"project": "work", "q": "What credit applies if uptime is 99.2% on the Enterprise plan?", "expect": [["10%"]], "sources": ["service-level-agreement.pdf"]},
+
+  {"project": "home", "history": ["How much is my monthly rent?"], "q": "And how much is the deposit?", "expect": [["1,725", "1725"]], "sources": ["apartment-lease.pdf"]},
+  {"project": "home", "history": ["When does my phone contract end?"], "q": "What fee would I pay if I cancel it in month 20?", "expect": [["25%"]], "sources": ["mobile-phone-contract.docx"]},
+  {"project": "work", "history": ["What is the first response target for a P1 incident on Enterprise?"], "q": "What about on Growth?", "expect": [["1 hour", "one hour"]], "sources": ["service-level-agreement.pdf"]},
+  {"project": "work", "history": ["How much does the Growth plan cost per agent if billed monthly?"], "q": "How long are backups kept?", "expect": [["35 days"]], "sources": ["security-and-compliance.html"]},
+
+  {"project": "home", "q": "Summarize my tax letter.", "expect": [["1,284.60", "1284.60"], ["31 January 2027", "January 31, 2027"]], "sources": ["tax-letter.txt"]},
+  {"project": "work", "q": "Summarize the refund and cancellation policy.", "expect": [["60 days"], ["30 days"]], "sources": ["refund-and-cancellation-policy.txt"]}
+]

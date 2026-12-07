@@ -181,6 +181,14 @@ class ProjectIndex:
             )
         ]
 
+    def read(self, ids: list[str]) -> list[tuple[str, dict]]:
+        """(text, metadata) of passages by id, in the order asked for; missing ids are skipped."""
+        if not ids:
+            return []
+        result = self._collection.get(ids=ids, include=["documents", "metadatas"])
+        found = {i: (text, metadata) for i, text, metadata in zip(result["ids"], result["documents"], result["metadatas"])}
+        return [found[i] for i in ids if i in found]
+
     def get(self, ids: list[str], vector: list[float]) -> list[Hit]:
         """Passages by id, scored against a question vector (for passages found by keyword search)."""
         if not ids:

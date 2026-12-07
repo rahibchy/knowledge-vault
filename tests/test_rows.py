@@ -61,8 +61,9 @@ def test_no_number_or_no_table_means_no_note():
 def test_prompt_and_quotes_lead_with_the_matching_row():
     question = "What credit applies if uptime drops to 98%?"
     prompt = rag.build_prompt(question, [passage(SLA)])
-    assert ('Note: for 98%, the rule that applies is this line of [1], not the others: '
-            '"- Uptime below 99.0% but at least 95.0%: 25% credit."') in prompt
+    assert ("Note: 98% falls in this row of [1], so it is the rule that applies (the table's other rows are left "
+            'out): "- Uptime below 99.0% but at least 95.0%: 25% credit."') in prompt
+    assert "50% credit" not in prompt and "10% credit" not in prompt
     days = rag.build_prompt("Can I get a refund 90 days after signing?", [passage(REFUND)])
-    assert "Note: for 90 days, the rule" in days
+    assert "Note: 90 days falls in this row" in days
     assert rag.best_lines(question, [passage(SLA)])[0][0] == "- Uptime below 99.0% but at least 95.0%: 25% credit."

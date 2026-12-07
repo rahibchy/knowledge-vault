@@ -286,3 +286,34 @@ def test_missing_package_is_explained(monkeypatch):
     monkeypatch.setitem(sys.modules, "chromadb", None)
     with pytest.raises(SetupError, match="pip install -r requirements.txt"):
         require_native_libraries()
+
+
+# --- OpenAI-compatible adapter (a fake client records the request) --------------------------------
+
+class FakeOpenAI:
+    def __init__(self):
+        self.calls = []
+        chunk = SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content="Twenty days [1]."))])
+        create = lambda **kw: (self.calls.append(kw), iter([chunk]))[1]
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=create))
+
+
+def openai_compatible(provider, model):
+    llm = LLM(ModelConfig(provider, model, api_key="sk-test"))
+    llm._client = FakeOpenAI()
+    return llm
+
+
+def test_ollama_keeps_the_model_loaded_and_caps_the_answer():
+    llm = openai_compatible("ollama", "gemma3:4b")
+    assert llm.complete("prompt") == "Twenty days [1]."
+    request = llm._client.calls[0]
+    assert request["temperature"] == 0 and request["max_tokens"] > 100
+    assert request["extra_body"] == {"keep_alive": "30m"}  # not Ollama's 5 minutes: a reload costs seconds
+
+
+def test_hosted_providers_keep_their_own_defaults():
+    llm = openai_compatible("openai", "gpt-4.1-mini")
+    llm.complete("prompt")
+    request = llm._client.calls[0]
+    assert not {"temperature", "max_tokens", "extra_body"} & set(request)

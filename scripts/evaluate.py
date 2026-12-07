@@ -9,6 +9,7 @@ Usage:
   python scripts/evaluate.py                      # default model from .env / environment
   python scripts/evaluate.py --model qwen3:4b     # another Ollama model
   python scripts/evaluate.py --out results.json   # also save every answer
+  python scripts/evaluate.py --questions eval/heldout.json   # the held-out set (never tuned on)
 
 This calls a real language model, so it takes a few minutes on a laptop CPU.
 """
@@ -66,7 +67,7 @@ def report(results: list[dict]) -> None:
 
 def regrade(path: Path) -> None:
     """Grade saved answers again (after changing the grader or the questions), without a model."""
-    questions = {q["q"]: q for f in sorted((ROOT / "eval").glob("questions*.json"))
+    questions = {q["q"]: q for f in sorted((ROOT / "eval").glob("*.json"))
                  for q in json.loads(f.read_text(encoding="utf-8"))}
     results = json.loads(path.read_text(encoding="utf-8"))
     for r in results:
@@ -82,6 +83,7 @@ def main() -> int:
     parser.add_argument("--out", type=Path)
     parser.add_argument("--limit", type=int, help="only the first N questions")
     parser.add_argument("--regrade", type=Path, help="grade a saved --out file again, without a model")
+    parser.add_argument("--questions", type=Path, help="a question file (default: eval/questions*.json)")
     args = parser.parse_args()
     if args.regrade:
         regrade(args.regrade)
@@ -96,8 +98,8 @@ def main() -> int:
         print(status.message)
         return 1
 
-    questions = [q for f in sorted((ROOT / "eval").glob("questions*.json"))
-                 for q in json.loads(f.read_text(encoding="utf-8"))][: args.limit]
+    files = [args.questions] if args.questions else sorted((ROOT / "eval").glob("questions*.json"))
+    questions = [q for f in files for q in json.loads(f.read_text(encoding="utf-8"))][: args.limit]
     results = []
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         vault = Vault(replace(settings, data_dir=Path(tmp), model=model))
@@ -106,16 +108,19 @@ def main() -> int:
 
         print(f"Model: {llm.label}\n")
         for item in questions:
+            project = vault.project(PROJECTS[item["project"]])
+            history = []  # a follow-up: the earlier questions are asked first, as in a chat
+            for earlier in item.get("history", []):
+                history.append((earlier, project.ask(earlier, llm=llm, history=history).text))
             start = time.perf_counter()
             first = None
-            project = vault.project(PROJECTS[item["project"]])
-            passages, tokens = project.ask_stream(item["q"], llm=llm)
+            passages, tokens = project.ask_stream(item["q"], llm=llm, history=history)
             parts = []
             for token in tokens or []:
                 first = first or time.perf_counter()
                 parts.append(token)
             end = time.perf_counter()
-            text = rag.clean("".join(parts)) or rag.NOT_FOUND
+            text = rag.finish("".join(parts), item["q"], passages) or rag.NOT_FOUND
             cited = {p.source for p in rag.cited(text, passages)}
             correct, cites_right = grade(item, text, cited)
             results.append({
