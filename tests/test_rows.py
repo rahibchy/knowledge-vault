@@ -16,7 +16,7 @@ Customers must claim a credit within 30 days."""
 
 LEASE = """The landlord returns the deposit within 21 days after the tenant leaves.
 Late payment.
-Days late Late fee 1 to 5 days No fee 6 to 15 days 5% of monthly rent 16 to 30 days 10% of monthly rent"""
+Days late Late fee 1 to 5 days No fee 6 to 15 days 5% of monthly rent 16 to 30 days 10% of monthly rent More than 30 days Notice of default"""
 
 REFUND = """Annual subscriptions can be cancelled for a prorated refund within the first 60 days of the contract term.
 After 60 days, annual plans are not refundable.
@@ -30,11 +30,14 @@ def rows(question: str, *texts: str) -> list[str]:
 def test_percent_falls_in_one_band():
     assert rows("What credit applies if uptime drops to 98%?", SLA) == ["- Uptime below 99.0% but at least 95.0%: 25% credit."]
     assert rows("What credit applies at 94%?", SLA) == ["- Uptime below 95.0%: 50% credit."]
-    assert rows("What credit at 99.5%?", SLA) == ["- Uptime below the commitment but at least 99.0%: 10% credit."]
+    # "below the commitment" can't be checked in code (99.95% may meet the commitment): no note at all.
+    assert rows("What credit at 99.95%?", SLA) == []
 
 
 def test_table_flattened_onto_one_line_is_split_into_rows():
     assert rows("How much is the late fee if I pay 10 days late?", LEASE) == ["6 to 15 days 5% of monthly rent"]
+    assert rows("How much is the late fee if I pay 20 days late?", LEASE) == ["16 to 30 days 10% of monthly rent"]
+    assert rows("What happens if I pay 35 days late?", LEASE) == ["More than 30 days Notice of default"]
 
 
 def test_stray_rule_in_the_same_passage_is_not_a_band():
@@ -44,9 +47,10 @@ def test_stray_rule_in_the_same_passage_is_not_a_band():
 
 
 def test_units_must_agree():
-    text = "Roaming: up to 5 GB included.\nMore than 12 GB costs extra.\nMonths 1 to 6: fee 50%."
-    assert rows("What do I pay if I cancel in month 20?", text) == []
-    assert rows("What is the fee at 98%?", "Days 1 to 5: free.\nDays 6 to 10: 5%.") == []
+    # Without the unit check, each of these would land in the "More than" row.
+    assert rows("What do I pay if I cancel in month 20?", "Up to 12 GB included.\nMore than 12 GB costs extra.") == []
+    assert rows("What is the fee at 98%?", "Up to 50 days: free.\nMore than 50 days: 5%.") == []
+    assert rows("What is the fee after 98 days?", "Up to 50 days: free.\nMore than 50 days: 5%.") == ["More than 50 days: 5%."]
 
 
 def test_no_number_or_no_table_means_no_note():

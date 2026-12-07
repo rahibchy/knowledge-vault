@@ -119,17 +119,24 @@ All numbers come from this repository's scripts, run on a 2021 laptop (Intel i5-
 
 | | Previous version (v2) | This version |
 |---|---|---|
-| Work questions (30) | 29/30 | 29/30 |
+| | Previous version (v2) | This version |
+|---|---|---|
+| Work questions (26 answerable, 4 off-topic) | 29/30 | 28/30 |
 | Home questions (14) | not run (no home documents in v2) | 14/14 |
-| Off-topic questions refused | 4/4 | 7/7 |
-| Median seconds to first word, work questions | 11.7 | 6.5 to 8.5 |
-| Median seconds to full answer, work questions | 17.0 | 8.2 to 11.6 |
+| Off-topic questions refused (work / all) | 4/4 / not run | 4/4 / 7/7 |
+| Median seconds to first word* | 11.4 | 6.8 |
+| Median seconds to full answer* | 15.4 | 9.5 |
 
-Both versions used the same model and laptop, at temperature 0. The ranges are two runs of the same code; speed on a busy laptop varies. This version is faster because the model reads 3 passages trimmed to the lines that matter instead of 5 whole ones: on this CPU, reading the prompt takes longer than writing the answer.
+\* On 23 of the work questions, the same for both. The other 7 are left out because, in the v2 run, they overlapped with a test run that used the same CPU. Both versions used the same model and laptop, at temperature 0. Speed varies between runs: another run of this version gave 8.5 and 12.8 seconds. This version is faster because the model reads 3 passages trimmed to the lines that matter instead of 5 whole ones. On this CPU, reading the prompt takes longer than writing the answer.
 
-Before the band-table step, this version got three uptime questions wrong ("What credit applies if uptime drops to 98%?") that v2 got right, because the shorter passages gave the small model less to go on. With the step it answers all three.
+So this version is about 40% faster and slightly less accurate on the work questions. It also handles home documents, projects and dates, which v2 couldn't. Its two misses:
 
-Both versions miss the same question: asked whether an annual plan can be refunded 90 days after signing, the model says yes, even though the code points it at "After 60 days, annual plans are not refundable". The figure check did not flag it, because the mistake is a yes/no and not a number. It wrongly flagged no right answers.
+- **"What credit do we get if monthly uptime is 99.5% on the Growth plan?"** The answer row is "below the commitment but at least 99.0%". Code can't read "the commitment" as a number, so it doesn't point the model at that row, and the model picks the wrong one. Earlier, the code did point at that row and the answer was right. But the same rule would also point 99.95% at it, which is wrong, since 99.95% meets the commitment. Giving no note is safer than giving a wrong one.
+- **"Can I get a refund on an annual plan 90 days after signing?"** v2 misses this one too. The model says yes, even though the code points it at "After 60 days, annual plans are not refundable".
+
+The figure check flagged neither miss, because neither is a wrong number. It wrongly flagged no right answers.
+
+The band-table step was developed against these same eval questions, so they are not a held-out test of it. It was then checked, without a model, on numbers the eval doesn't use: 97% and 99.95% uptime, 3, 20 and 35 days late, contract month 5, and 12% and 40% discounts. All eight went to the right row or, for 99.95%, correctly got no note.
 
 **Search** (`python scripts/retrieval_check.py`, no language model needed): on ten questions, the right document is among the 3 passages the model sees for 10 of 10 with hybrid search, against 9 of 10 with meaning-only search. The miss was an exact product name ("Salesforce"), which keyword search catches. Off-topic questions ("Who won the 2022 World Cup?") score at most 0.154 similarity, against at least 0.501 for real questions, so the relevance cutoff sits at 0.30 and all four off-topic questions correctly find nothing.
 
@@ -172,7 +179,7 @@ tests/                       pytest suite
 
 - A 4-billion-parameter model on a laptop CPU is slower and less reliable than a large hosted model. The app makes it do less (a short prompt, a quoted line first, band rows worked out in code, a figure check), but answers still deserve a glance at the source.
 - When a question is close in meaning to something in the project, the small model can stretch a document to fit. Asked "How much is my monthly rent?" in the software-company sample, it answered with the plan price per agent per month. The citation shows where the answer came from, which makes this easy to spot.
-- A web lookup takes about 35 to 45 seconds on the test laptop: about 10 seconds to search and fetch pages, the rest for the model to read the longer web passages.
+- A web lookup took about 30 to 45 seconds on the test laptop: 10 to 13 seconds to search and fetch pages, the rest for the model to read the longer web passages.
 - Folders are checked for changes when you open a project or click **Check for changes now**, not watched live.
 - Scanned PDFs (images without a text layer) are not read; there is no OCR.
 - The data folder is not encrypted. Use your operating system's disk encryption.

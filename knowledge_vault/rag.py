@@ -175,13 +175,22 @@ def _holds(value: float, condition: tuple) -> bool:
     return {"range": a <= value <= (b or a), "<": value < a, "<=": value <= a, ">=": value >= a, ">": value > a}[kind]
 
 
+# A limit the code can't read as a number ("below the commitment"): a line with one can't be confirmed.
+_OPEN_BOUND = re.compile(r"\b(?:below|under|less than|fewer than|up to|at most|at least|above|over|more than|"
+                         r"beyond)\s+(?:the|a|an|its|their|our|your|this|that)\b", re.I)
+
+
 def _lines(text: str) -> list[str]:
     """Sentences and table rows. A PDF table often comes out as one line ("1 to 5 days No fee 6 to 15 days 5%
-    ..."): a line with several ranges is split before each one, giving one piece per row."""
+    ... More than 30 days Notice of default"): it is split before each range when there are several, and
+    before a limit that starts with a capital letter (a new row, unlike "below 99% but at least 95%")."""
     lines = []
     for line in re.split(r"\n+|(?<=[.!?])\s+(?=[A-Z])", text):
-        starts = [m.start() for m in _BOUNDS[0][0].finditer(line)]
-        cuts = [0] + starts[1:] if len(starts) >= 2 else [0]
+        ranges = [m.start() for m in _BOUNDS[0][0].finditer(line)]
+        cuts = set(ranges[1:] if len(ranges) >= 2 else [])
+        cuts |= {m.start() for pattern, _ in _BOUNDS[1:] for m in pattern.finditer(line)
+                 if m.start() > 0 and line[m.start()].isupper()}
+        cuts = [0] + sorted(cuts - {0})
         lines += [line[a:b].strip() for a, b in zip(cuts, cuts[1:] + [len(line)])]
     return [line for line in lines if line]
 
@@ -211,7 +220,7 @@ def matching_rows(question: str, passages: list[Passage]) -> list[tuple[str, Pas
             rows = _bands([(line, conditions) for line in _lines(p.text)
                            if (conditions := _conditions(line, percent, unit))])
             hits = [line for line, conditions in rows if all(_holds(value, c) for c in conditions)]
-            if len(rows) >= 2 and len(hits) == 1 and hits[0] not in seen:
+            if len(rows) >= 2 and len(hits) == 1 and hits[0] not in seen and not _OPEN_BOUND.search(hits[0]):
                 seen.add(hits[0])
                 word = re.match(r"\s*([A-Za-z]+)", question[m.end():])
                 label = m.group(0).strip() + (f" {word.group(1)}" if word and unit else "")
