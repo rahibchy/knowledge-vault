@@ -95,6 +95,74 @@ def start_sync(project: Project) -> None:
     threading.Thread(target=run, daemon=True).start()
 
 
+@dataclass
+class PaperJob:
+    """Working through a test's questions one by one takes minutes on a laptop, so it runs in the background:
+    clicking around the app doesn't stop it, and the answers are saved to the chat when it ends."""
+    filename: str
+    total: int
+    results: list = field(default_factory=list)
+    current: int = 0        # the question being worked on
+    working: str = ""       # its working so far
+    stopped: bool = False
+    finished: bool = False
+
+
+@st.cache_resource
+def paper_jobs() -> dict[tuple, PaperJob]:
+    return {}
+
+
+def start_paper(project: Project, paper, llm: LLM, key: tuple, save) -> None:
+    job = paper_jobs()[key] = PaperJob(paper.document.filename, len(paper.questions))
+
+    def run():
+        error = ""
+        for item in paper.questions:
+            where = paper.places.get(item.number, "")
+            if item.is_picture:
+                job.results.append({"number": item.number, "picture": True, "where": where})
+                continue
+            job.current, job.working = item.number, ""
+            try:
+                for token in project.solve_stream(item, llm):
+                    job.working += token
+                    if job.stopped:
+                        break
+            except Exception as problem:  # the model went away, a bad key...
+                error = str(problem).splitlines()[0][:200] if str(problem) else type(problem).__name__
+                break
+            if job.stopped:
+                break  # a half-written answer isn't an answer
+            choice = rag.read_choice(job.working, item)
+            job.results.append({"number": item.number, "choice": choice, "where": where,
+                                "option": item.options.get(choice, "") if item.options else "",
+                                "lettered": bool(item.options), "working": job.working.strip()})
+        try:
+            save(paper_message(job, paper, llm.label, error))
+        finally:
+            job.finished = True
+
+    threading.Thread(target=run, daemon=True).start()
+
+
+def paper_line(result: dict) -> str:
+    if result.get("picture"):
+        return f"{result['number']}. not answered (a picture)"
+    if not result.get("choice"):
+        return f"{result['number']}. not sure"
+    if result.get("lettered"):
+        return f"{result['number']}. ({result['choice']}) {result['option']}".rstrip()
+    return f"{result['number']}. {result['choice']}"
+
+
+def paper_message(job: PaperJob, paper, model: str, error: str) -> dict:
+    return {"content": "\n".join(paper_line(r) for r in job.results) or "No questions were answered.",
+            "paper": {"filename": job.filename, "total": job.total, "results": job.results, "missing": paper.missing,
+                      "others": paper.others, "stopped": job.stopped, "error": error},
+            "model": model}
+
+
 @st.cache_resource
 def warmed_up() -> set:
     return set()
@@ -356,7 +424,45 @@ def render_quotes(quotes: list[dict]) -> None:
         st.markdown(f"> {md_escape(quote['line'])}  \n> :gray[— {md_escape(quote['label'])}]")
 
 
+def render_paper(message: dict) -> None:
+    paper = message["paper"]
+    results = paper["results"]
+    answered = sum(1 for r in results if r.get("choice"))
+    st.caption(f":material/quiz: **{md_escape(paper['filename'])}**: {answered} of {paper['total']} questions answered, "
+               "each one on its own. Open an answer to check the model's working: language models make mistakes, "
+               "most of all small local ones with arithmetic and logic puzzles.")
+    pictures = [r["number"] for r in results if r.get("picture")]
+    for r in results:
+        if r.get("picture"):
+            continue
+        label = (f"**{md_escape(paper_line(r))}**" if r.get("choice") else
+                 f"**{r['number']}.** :orange[not sure: no single answer was given]")
+        with st.expander(label):
+            st.markdown(r["working"].replace("$", "\\$"))
+            if r.get("where"):
+                st.caption(f"Question {r['number']}, {md_escape(paper['filename'])}, {r['where']}")
+    if pictures:
+        numbers = (f"{pictures[0]} to {pictures[-1]}" if len(pictures) > 2
+                   and pictures == list(range(pictures[0], pictures[-1] + 1)) else ", ".join(map(str, pictures)))
+        st.caption(f":material/image: Not answered: {numbers}. These questions are pictures, and only a document's "
+                   "text can be read.")
+    if paper["missing"]:
+        st.caption(f"Not in the paper: question {', '.join(map(str, paper['missing']))}.")
+    if paper["stopped"]:
+        st.caption(":material/stop_circle: Stopped before the end.")
+    if paper["error"]:
+        st.error(f"The language model returned an error: {paper['error']}", icon=":material/error:")
+    if paper["others"]:
+        st.caption(f"Other documents with questions: {md_escape(', '.join(paper['others']))}. Name one in your "
+                   "question to use it instead.")
+    if message.get("model"):
+        st.caption(f":material/neurology: Answered by {message['model']}")
+
+
 def render_answer(message: dict, project: Project, key: str) -> None:
+    if message.get("paper"):
+        render_paper(message)
+        return
     passages = passages_from(message.get("retrieved"))
     if message.get("search_only"):
         st.markdown("**Best-matching passages**")
@@ -405,8 +511,8 @@ def answer(project: Project, question: str, llm: LLM, status: Status, web_passag
         return message
 
     summary = not web_passages and project.summary_document(question) is not None  # no single line sums it up
-    quotes = [{"line": line, "label": p.label} for line, p in rag.best_lines(question, passages, 1)
-              if p.origin == "document"] if not web_passages and not summary else []
+    quotes = [{"line": line, "label": p.label, "number": p.number} for line, p in rag.best_lines(question, passages, 1)
+              if p.origin == "document" and p.score >= rag.QUOTE_MIN_SCORE] if not web_passages and not summary else []
     if quotes:
         st.caption(":material/format_quote: From your documents")
         render_quotes(quotes)
@@ -425,6 +531,8 @@ def answer(project: Project, question: str, llm: LLM, status: Status, web_passag
 
     text = rag.finish(text, question, passages)
     cited = rag.cited(text, passages)
+    # Shown at once while the model read; kept only if the answer rests on the passage it came from.
+    quotes = [q for q in quotes if not rag.is_refusal(text) and (not cited or q["number"] in {p.number for p in cited})]
     message = {"content": text, "quotes": quotes, "cited": [p.to_dict() for p in cited],
                "retrieved": [] if rag.is_refusal(text) else [p.to_dict() for p in passages],
                "flagged": rag.unsupported_figures(text, question, passages), "model": llm.label,
@@ -587,6 +695,38 @@ if note:
 
 # --- view: ask ------------------------------------------------------------------------------------
 
+def recent_lines(text: str, size: int = 500) -> str:
+    """The end of the working so far, from the start of a line."""
+    if len(text) <= size:
+        return text
+    tail = text[-size:]
+    return tail[tail.find("\n") + 1:] if "\n" in tail else tail
+
+
+@st.fragment(run_every=1.0)
+def paper_progress(key: tuple) -> None:
+    job = paper_jobs().get(key)
+    if not job:
+        return
+    if job.finished:
+        paper_jobs().pop(key, None)
+        st.rerun()  # the whole page: the saved answers replace this
+    with st.chat_message("assistant", avatar=AVATARS["assistant"]):
+        done = len(job.results)
+        st.progress(done / max(job.total, 1),
+                    text=f"Answering the questions in {job.filename} one at a time: {done} of {job.total} done")
+        if job.results:
+            st.markdown("  \n".join(md_escape(paper_line(r)) for r in job.results))
+        if not job.stopped and job.current:
+            st.caption(f"Working on question {job.current}...")
+            st.markdown(f"<div style='white-space:pre-wrap;font-size:0.8rem;opacity:0.6'>"
+                        f"{html.escape(recent_lines(job.working))}</div>", unsafe_allow_html=True)
+        if job.stopped:
+            st.caption("Stopping...")
+        elif st.button("Stop", icon=":material/stop_circle:", key=f"stop-paper-{key}"):
+            job.stopped = True
+
+
 def view_ask() -> None:
     messages = chat_messages(project)
     if not documents:
@@ -598,7 +738,7 @@ def view_ask() -> None:
                 st.markdown(message["content"])
             else:
                 render_answer(message, project, f"m{i}")
-                if i == len(messages) - 1 and status.ready and not message.get("web_query"):
+                if i == len(messages) - 1 and status.ready and not message.get("web_query") and not message.get("paper"):
                     question = messages[i - 1]["content"] if i else ""
                     earlier = rag.follow_up_context(question, chat_history(messages[:i - 1])) if i else ""
                     web_offer(project, f"{earlier} {question}".strip(), f"m{i}")  # "what about X?" alone means little
@@ -627,7 +767,30 @@ def view_ask() -> None:
         # A fresh key per question asked, so a pick from an earlier chat isn't sent again.
         clicked = st.pills("Try asking", EXAMPLES[project.name],
                            key=f"example-{project.id}-{st.session_state.get('asked', 0)}")
-    question = st.chat_input(f"Ask about {project.name}", disabled=not documents) or clicked
+    paper_key = (project.id, st.session_state.chat_id)
+    busy = paper_key in paper_jobs()
+    if busy:
+        paper_progress(paper_key)
+    question = st.chat_input("Answering the paper's questions..." if busy else f"Ask about {project.name}",
+                             disabled=not documents or busy) or (None if busy else clicked)
+    paper = project.question_paper(question) if question and status.ready else None
+    if paper:
+        st.session_state.pop("web_offer", None)
+        save_message(project, "user", {"content": question}, question)
+        if not paper.questions:
+            have = project.paper_questions(paper.document)[0]
+            save_message(project, "assistant", {"content": (
+                f"{paper.document.filename} has no question {', '.join(map(str, paper.missing))}. Its questions are "
+                f"numbered {have[0].number} to {have[-1].number}.")})
+        else:
+            chat = (project.id, st.session_state.chat_id)
+            if demo:
+                saved = st.session_state.demo_messages[chat]
+                save = lambda message: saved.append({"role": "assistant", **message})  # noqa: E731
+            else:
+                save = lambda message: project.add_message(chat[1], "assistant", message)  # noqa: E731
+            start_paper(project, paper, llm, chat, save)
+        st.rerun()
     if question:
         st.session_state.pop("web_offer", None)
         st.session_state.asked = st.session_state.get("asked", 0) + 1
@@ -715,15 +878,25 @@ def view_documents() -> None:
                         st.rerun()
 
         with st.expander(":material/upload_file: Or upload individual files"):
+            for failed, text in st.session_state.pop("upload_notices", []):
+                if failed:
+                    st.error(text, icon=":material/error:")
+                else:
+                    st.success(text + " Ask about it in **Ask**.", icon=":material/check_circle:")
             uploads = st.file_uploader("Add documents", type=[e.lstrip(".") for e in SUPPORTED_EXTENSIONS],
                                        accept_multiple_files=True, label_visibility="collapsed", help=FORMATS)
+            added = False
             for upload in uploads or []:
                 if (project.id, upload.file_id) in st.session_state.processed_uploads:
                     continue
                 with st.spinner(f"Reading {upload.name}..."):
                     result = project.add_bytes(upload.name, upload.getvalue())
                 st.session_state.processed_uploads.add((project.id, upload.file_id))
-                (st.toast if result.status != "error" else st.error)(f"{upload.name}: {result.message}")
+                st.session_state.setdefault("upload_notices", []).append(
+                    (result.status == "error", f"{upload.name}: {result.message}"))
+                added = True
+            if added:
+                st.rerun()  # the whole page: the document count, the list below and the chat box all change
 
     st.markdown(f"#### Documents · {len(documents)}")
     if not documents:

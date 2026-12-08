@@ -286,7 +286,12 @@ def summary_target(question: str, documents: list[tuple[str, str]]) -> str | Non
     `documents` holds (id, filename) pairs."""
     if not _SUMMARY.search(question):
         return None
-    words = {w.rstrip("s") for w in terms(question) if w not in _NOT_A_NAME}
+    return named_document(question, documents, _NOT_A_NAME)
+
+
+def named_document(question: str, documents: list[tuple[str, str]], ignore: set[str] = frozenset()) -> str | None:
+    """The id of the one document whose filename words the question uses most, or None if none or a tie."""
+    words = {w.rstrip("s") for w in terms(question) if w not in ignore}
     scored = sorted(((len(words & {w.rstrip("s") for w in _name_words(name)}), doc_id) for doc_id, name in documents),
                     reverse=True)
     if not scored or scored[0][0] == 0 or (len(scored) > 1 and scored[1][0] == scored[0][0]):
@@ -473,3 +478,112 @@ def best_lines(question: str, passages: list[Passage], limit: int = 2) -> list[t
         if len(picked) == limit:
             break
     return picked
+
+
+# --- question papers: "answer all the questions" ----------------------------------------------------
+# A test or worksheet is not something to look up: each numbered question is a task of its own. Retrieval
+# would hand the model three random pieces of the paper, so instead the paper is split into its questions in
+# code and the model works through them one at a time, each with its own directions.
+
+QUOTE_MIN_SCORE = 0.40   # below this a passage is a weak match: don't quote a line from it as if it answered
+
+# Only words like these may stand between "answer" and "questions": "answer the security questions on the form"
+# is about a form, not a request to sit a test.
+_WHICH = r"(?:\W+(?:all|the|of|every|each|these|those|this|its|remaining|rest|following|first|last|next|other|\d+))*"
+_PAPER_TASK = re.compile(
+    rf"\b(?:answer|solve|attempt|work out|complete|go through){_WHICH}\W+(?:questions?|problems?|q\.?\s*\d)\b"
+    r"|^\W*(?:all|every)(?: of)? (?:the )?(?:questions|problems)\W*$"
+    rf"|\banswers? (?:to|for){_WHICH}\W+(?:questions?|problems?|q\.?\s*\d)\b", re.I)
+_ASKED_NUMBERS = re.compile(
+    r"\b(?:questions?|q|problems?|nos?|numbers?)\.?\s*#?\s*(\d{1,3}(?:\s*(?:-|–|to|through|and|&|,)\s*\d{1,3})*)\b", re.I)
+_ITEM_START = re.compile(r"(?:(?<=\s)|^)(\d{1,3})\.\s+(?=\S)")
+_DIRECTIONS = re.compile(r"Directions? for questions? (\d{1,3})\s*(?:-|–|to|through|and)\s*(\d{1,3})", re.I)
+_OPTION = re.compile(r"\(([A-E])\)\s*(.*?)(?=\s*\([A-E]\)|$)", re.S)
+_HEADING_TAIL = re.compile(r"(?:\s+(?:[A-Z]{2,}|\d+\s*[–-]\s*\d+))+\s*$")
+_CHOICE = re.compile(r"answer\W{0,3}(?:is\W{0,3})?(?:option\W{0,3})?\(?([A-E])\)?(?![\w'’])", re.I)
+
+
+@dataclass
+class PaperQuestion:
+    number: int
+    text: str            # the question, with its passage and options
+    directions: str      # "Directions for questions 25 to 28: ..." that apply to it, if any
+    start: int           # where it starts in the document's text
+    options: dict        # letter -> option text
+
+    @property
+    def is_picture(self) -> bool:
+        return not self.options and bool(re.search(r"\bfigures?\b|\bdiagram|\bpicture|\bimage|\bgrid\b", self.text, re.I))
+
+
+def paper_task(question: str) -> list[int] | None:
+    """None: the question doesn't ask to answer a paper's questions. []: all of them. Else the numbers asked for."""
+    if not _PAPER_TASK.search(question):
+        return None
+    numbers: list[int] = []
+    for found in _ASKED_NUMBERS.finditer(question):
+        for first, last in re.findall(r"(\d{1,3})(?:\s*(?:-|–|to|through)\s*(\d{1,3}))?", found.group(1)):
+            a, b = int(first), int(last or first)
+            numbers.extend(range(a, min(b, a + 200) + 1) if b >= a else [a])
+    return list(dict.fromkeys(numbers))
+
+
+def paper_questions(text: str) -> list[PaperQuestion]:
+    """The numbered questions of a test or worksheet, in order. Empty if the text isn't one: numbered clauses of
+    a contract or policy are not questions."""
+    starts = [(m.start(), int(m.group(1)), m.end()) for m in _ITEM_START.finditer(text)]
+    best: list[tuple[int, int, int]] = []
+    for i, first in enumerate(starts):
+        chain = [first]
+        for item in starts[i + 1:]:
+            if item[1] == chain[-1][1] + 1:
+                chain.append(item)
+        if len(chain) >= len(best):   # on a tie the later one: a paper's numbered instructions come before it
+            best = chain
+    directions = [(int(m.group(1)), int(m.group(2)), m.start()) for m in _DIRECTIONS.finditer(text)]
+    found = []
+    for i, (start, number, body) in enumerate(best):
+        end = best[i + 1][0] if i + 1 < len(best) else len(text)
+        chunk = text[body:end]
+        cut = _DIRECTIONS.search(chunk)
+        if cut:
+            chunk = chunk[:cut.start()]
+        chunk = _HEADING_TAIL.sub("", chunk.strip())
+        applies = [d for d in directions if d[0] <= number <= d[1] and d[2] < start]
+        note = ""
+        if applies:
+            at = applies[-1][2]
+            note = _ITEM_START.split(text[at:start], maxsplit=1)[0].strip()
+        options_at = chunk.find("(A)")
+        options = {m.group(1): " ".join(m.group(2).split()) for m in _OPTION.finditer(chunk[options_at:])} \
+            if options_at >= 0 else {}
+        found.append(PaperQuestion(number, chunk, note, start, options))
+    asks = sum(bool(q.options) or "?" in q.text or "___" in q.text for q in found)
+    if len(found) < 3 or asks < len(found) / 2:
+        return []
+    return found
+
+
+PAPER_WORDS = {"answer", "answers", "solve", "attempt", "complete", "question", "questions", "problem", "problems",
+               "all", "every", "document", "file", "doc", "pdf", "paper", "test", "please"}
+
+SOLVE_SYSTEM = "You are a careful test-taker. You work through each question step by step and check your arithmetic."
+
+
+def solve_prompt(item: PaperQuestion) -> str:
+    directions = f"{item.directions}\n\n" if item.directions else ""
+    last = ('End with a last line of the form "Answer: (X)", where X is the letter of the single best option.'
+            if item.options else 'End with a last line of the form "Answer: " followed by a short answer.')
+    return (f"Answer this question from a test.\n\n{directions}Question {item.number}:\n{item.text}\n\n"
+            "Work it out in a few short steps, using only what the question gives you. For a calculation, show "
+            f"each step and check it. {last}")
+
+
+def read_choice(answer: str, item: PaperQuestion) -> str | None:
+    """The letter the model chose, if it gave exactly one valid option on its "Answer:" line."""
+    if not item.options:
+        lines = [line for line in answer.strip().splitlines() if line.strip()]
+        final = re.sub(r"^\W*answer\W*", "", lines[-1], flags=re.I).strip(" *") if lines else ""
+        return final or None
+    choices = _CHOICE.findall(answer)
+    return choices[-1].upper() if choices and choices[-1].upper() in item.options else None

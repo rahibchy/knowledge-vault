@@ -10,7 +10,7 @@ import textwrap
 from dataclasses import replace
 
 from .llm import PROVIDERS
-from .rag import NOT_FOUND, best_lines, cited, finish, unsupported_figures
+from .rag import NOT_FOUND, QUOTE_MIN_SCORE, best_lines, cited, finish, read_choice, unsupported_figures
 
 
 def _print_answer(project, llm, question: str, history: list | None = None) -> None:
@@ -26,9 +26,14 @@ def _print_answer(project, llm, question: str, history: list | None = None) -> N
             print(textwrap.indent(textwrap.shorten(p.text, 400), "    "))
         return
 
+    paper = project.question_paper(question)
+    if paper:
+        _print_paper(project, llm, paper)
+        return
     passages, tokens = project.ask_stream(question, llm=llm, history=history)
     for line, p in best_lines(question, passages, 1):  # quoted from the documents at once, before the model answers
-        print(f'\n  "{line}"\n      ({p.label})')
+        if p.origin == "document" and p.score >= QUOTE_MIN_SCORE:
+            print(f'\n  "{line}"\n      ({p.label})')
     text = finish("".join(tokens), question, passages) if tokens is not None else NOT_FOUND
     print("\n" + text)
     if history is not None:
@@ -44,6 +49,28 @@ def _print_answer(project, llm, question: str, history: list | None = None) -> N
     odd = unsupported_figures(text, question, passages)
     if odd:
         print(f"\nCheck this answer: {', '.join(odd)} does not appear in the sources.")
+
+
+def _print_paper(project, llm, paper) -> None:
+    """ "Answer all the questions": each question of the paper on its own, the model's choice as it comes."""
+    if not paper.questions:
+        print(f"\n{paper.document.filename} has no question {', '.join(map(str, paper.missing))}.")
+        return
+    print(f"\n{paper.document.filename}: {len(paper.questions)} questions, one at a time. Check the answers: "
+          "language models make mistakes, most of all with arithmetic and logic puzzles.")
+    pictures = []
+    for item in paper.questions:
+        if item.is_picture:
+            pictures.append(item.number)
+            continue
+        working = "".join(project.solve_stream(item, llm))
+        choice = read_choice(working, item)
+        shown = f"({choice}) {item.options.get(choice, '')}" if choice and item.options else choice or "not sure"
+        print(f"{item.number}. {shown}".rstrip(), flush=True)
+    if pictures:
+        print(f"Not answered: {', '.join(map(str, pictures))} (pictures; only a document's text can be read).")
+    if paper.missing:
+        print(f"Not in the paper: question {', '.join(map(str, paper.missing))}.")
 
 
 def _choose_project(vault, name: str | None):

@@ -68,3 +68,24 @@ def test_demo_mode_hides_folders_and_server_addresses(app_env, monkeypatch):
     at = run("Documents")
     assert "online demo" in text(at)
     assert not [t for t in at.text_input if t.label == "Folder"]
+
+
+def test_answers_to_a_papers_questions_render_with_their_working(app_env):
+    vault = vault_module.Vault()
+    project = vault.create_project("Exam prep")
+    chat = project.new_chat("Answer all the questions")
+    project.add_message(chat, "user", {"content": "Answer all the questions"})
+    results = [
+        {"number": 1, "choice": "C", "option": "36", "lettered": True, "working": "12 x 3 = 36\nAnswer: (C)",
+         "where": "page 2"},
+        {"number": 2, "choice": None, "option": "", "lettered": True, "working": "B or C", "where": "page 2"},
+        {"number": 3, "picture": True, "where": "page 3"},
+    ]
+    project.add_message(chat, "assistant", {"content": "1. (C) 36", "model": "fake", "paper": {
+        "filename": "test.pdf", "total": 3, "results": results, "missing": [], "others": [], "stopped": False,
+        "error": ""}})
+    at = run("Ask", project_id=project.id, chat_id=chat)
+    assert not at.exception
+    labels = [e.label for e in at.expander]
+    assert "**1. (C) 36**" in labels and any("not sure" in label for label in labels)
+    assert "1 of 3 questions answered" in text(at) and "Not answered: 3" in text(at)

@@ -19,6 +19,7 @@ A private AI for your documents. Point it at your folders and ask questions abou
 - **Answers you can check.** Each answer starts with the exact line from your document, then cites `[1]`, `[2]`. Each number opens the passage and shows where it is: `apartment-lease.pdf, page 1`, `mobile-phone-contract.docx, Ending the contract early`, `household-bills.csv, row 3`. Citations are checked in code: one that points to a passage without the answer's figures is moved to the document that has them, and one that points to no passage is dropped. If the answer contains a number that appears in none of its sources, the app flags it.
 - **A conversation, not single questions.** Follow-ups like "And the deposit?" or "What about on Growth?" are understood: a question that leans on the one before is searched together with it. This is done in code, so it costs no extra model call.
 - **Summaries.** "Summarize my tax letter" reads that one document from start to end (a long one is sampled evenly) and answers in a few cited bullet points.
+- **Tests and worksheets.** "Answer all the questions", "Answer questions 3 to 5" or "Solve question 12" works through a question paper: code splits it into its numbered questions, and the model answers each one on its own, with its section's directions, showing its working. It runs in the background with live progress and a Stop button. Questions that are only pictures are listed as unanswered.
 - **Dates that matter.** Dates are extracted while files are indexed, without a language model. The **Dates** view lists what's coming up in the next 90 days, for example a policy renewal, a payment deadline or a warranty ending, each with its source.
 - **The web only when you choose.** Web lookup is off for every project unless you turn it on. Even then, you see the search before it's sent and can edit it. Only the search query leaves your computer, never your documents. Web sources are marked differently from your own, and you can save a useful page into the project to read offline later.
 - **Any model.** Ollama or LM Studio on your machine, or Claude, OpenAI, Gemini, Groq, OpenRouter or any OpenAI-compatible endpoint. API keys typed in the app are kept for that browser session only.
@@ -106,6 +107,9 @@ question (in one project)
   -> nothing left: "I couldn't find that in your documents" (the model is not called)
   -> a follow-up ("what about on Growth?") is searched together with the question it follows
   -> "summarize <document>": that document's text, in order, goes to the model instead
+  -> "answer all the questions": the paper's text, in order, is split into its numbered questions in code
+     (numbered instructions and contract clauses are told apart from questions); each question goes to the
+     model alone with its "Directions for questions 21 to 24", and the letter it picks is read in code
   -> a number in the question ("uptime fell to 98%", "10 days late") is placed in the row of a band table it
      falls in, worked out by code, not the model; that row is quoted first, and the table's other rows are
      left out of what the model reads
@@ -147,6 +151,19 @@ v3 got the band rows at 3 and 40 days late and at 61 days wrong even with the ri
 
 Timings varied a lot between the two runs of this version: a median of 11 to 14 seconds to the full answer, and 24 to 57 seconds for a summary, most of it the model writing. Bullet points start to appear after about 14 seconds.
 
+**Question papers.** Asked to "answer all the questions" of a real 60-question recruitment aptitude test (a 12-page PDF, not included in this repository), using an answer key worked out by hand:
+
+| Section | Correct |
+|---|---|
+| Numeric and problem solving (20) | 17/20 |
+| English language and comprehension (20) | 14/20 |
+| Reasoning: arguments (6) | 4/6 |
+| Reasoning: logic puzzles (6) | 2/6 |
+| Figure questions (8) | not answered: they are pictures |
+| **All text questions (52)** | **37/52** |
+
+Each question took 29 to 135 seconds (median 70), so the whole paper took 67 minutes on the test laptop. Four questions, three of them logic puzzles, ran out of room (700 words of working) before giving an answer and are shown as "not sure" rather than as a guess. Before this version, the same request quoted a line from the instructions and answered with a fact from one question, citing a weak match. A larger model would do much better on the logic puzzles and much faster; for this kind of work, choose a hosted model under **Settings** if you're happy to send the paper to it.
+
 **Search** (`python scripts/retrieval_check.py`, no language model needed): on ten questions, the right document is among the 3 passages the model sees for 10 of 10 with hybrid search, against 9 of 10 with meaning-only search. The miss was an exact product name ("Salesforce"), which keyword search catches. Off-topic questions ("Who won the 2022 World Cup?") score at most 0.154 similarity, against at least 0.501 for real questions, so the relevance cutoff sits at 0.30 and all four off-topic questions correctly find nothing.
 
 These are small, hand-made checks, not benchmarks.
@@ -158,7 +175,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-173 tests, about a minute, no language model needed. They cover the loaders, projects and isolation between them, folder scans and sync, hybrid search, band-table rows, citation checks, follow-ups, summaries, the CLI, and every view of the Streamlit app (with `AppTest`, including demo mode).
+200 tests, about a minute, no language model needed. They cover the loaders, projects and isolation between them, folder scans and sync, hybrid search, band-table rows, citation checks, follow-ups, summaries, question papers, the CLI, and every view of the Streamlit app (with `AppTest`, including demo mode).
 
 ## Project structure
 
@@ -169,8 +186,8 @@ knowledge_vault/
   crawler.py                 folder scan: what to read, what to skip, what needs approval
   storage.py                 SQLite: projects, folders, files, documents, keyword index, dates, chats
   store.py                   passages, ONNX embeddings with a cache, one Chroma collection per project
-  rag.py                     hybrid ranking, band-table rows, follow-ups, summaries, prompts, citation checks,
-                             figure check, quoted lines
+  rag.py                     hybrid ranking, band-table rows, follow-ups, summaries, question papers, prompts,
+                             citation checks, figure check, quoted lines
   facts.py                   date extraction
   web.py                     optional web search (Wikipedia by default; Brave Search or your own SearXNG) and page fetching
   hardware.py                model recommendation for this computer, model download, warm-up
@@ -190,10 +207,11 @@ tests/                       pytest suite
 - A 4-billion-parameter model on a laptop CPU is slower and less reliable than a large hosted model. The app makes it do less (a short prompt, a quoted line first, band rows worked out in code, checked citations, a figure check), but answers still deserve a glance at the source.
 - When a question is close in meaning to something in the project, the small model can stretch a document to fit. Asked "How much is my monthly rent?" in the software-company sample, it answered with the plan price per agent per month. The citation shows where the answer came from, which makes this easy to spot.
 - Follow-ups are recognised by their wording: "and..." or "what about...", a question too short to stand alone, or one with "it" or "they" that finds nothing by itself. A follow-up worded like a new question ("When does it end?" when it finds something alone) is searched alone, which avoids mixing unrelated questions together.
+- Answering a question paper is slow on a laptop CPU (about a minute a question) and the small model gets about a quarter of the text questions wrong, most often logic puzzles and grammar questions. Underlining in a PDF is lost when its text is read, which hurts "choose the underlined part" questions.
 - A summary took 24 to 57 seconds on the test laptop, most of it the model writing. Bullet points stream in from about 14 seconds.
 - A web lookup took about 30 to 45 seconds on the test laptop: 10 to 13 seconds to search and fetch pages, the rest for the model to read the longer web passages.
 - Folders are checked for changes when you open a project or click **Check for changes now**, not watched live.
-- Scanned PDFs (images without a text layer) are not read; there is no OCR.
+- Scanned PDFs (images without a text layer) are not read; there is no OCR. Pictures in a document, such as figure questions in a test, are not read either.
 - The data folder is not encrypted. Use your operating system's disk encryption.
 - Next: watch folders live, OCR, and a packaged installer that bundles the model, so nothing needs installing separately.
 

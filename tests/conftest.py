@@ -32,6 +32,7 @@ class FakeLLM:
         self.reply = reply
         self.ready = ready
         self.prompts = []
+        self.systems = []
 
     def status(self):
         return Status(self.ready, "fake model" if self.ready else "no model")
@@ -40,8 +41,9 @@ class FakeLLM:
         self.prompts.append(prompt)
         return self.reply
 
-    def stream(self, prompt):
+    def stream(self, prompt, system=None, max_tokens=None):
         self.prompts.append(prompt)
+        self.systems.append(system)
         yield from re.findall(r"\S+\s*", self.reply)
 
 

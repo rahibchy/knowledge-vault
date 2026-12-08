@@ -15,7 +15,7 @@ from pathlib import Path, PurePath
 
 from . import crawler, facts, loaders, rag, web
 from .config import Settings, load_settings
-from .llm import LLM, ModelConfig
+from .llm import LLM, SOLVE_MAX_TOKENS, ModelConfig
 from .storage import Database, DocumentRecord, FileRecord, FolderRecord, ProjectRecord, now
 from .store import (CHUNK_SIZE, CachedEmbedder, cosine, Embedder, MiniLMEmbedder, VectorStore, build_chunks,
                     embedding_text, location)
@@ -381,6 +381,53 @@ class Project:
             return [], None
         return passages, llm.stream(rag.build_prompt(question, passages, earlier))
 
+    # --- question papers: "answer all the questions" ---------------------------------------------
+
+    def question_paper(self, question: str) -> "Paper | None":
+        """For "answer all the questions" or "solve question 12": the paper and the questions asked for. None if
+        the question asks no such thing, or no document has numbered questions (then it is answered as usual)."""
+        wanted = rag.paper_task(question)
+        if wanted is None:
+            return None
+        documents = sorted(self.documents(), key=lambda d: d.added_at, reverse=True)  # newest first
+        named = rag.named_document(question, [(d.id, d.filename) for d in documents], rag.PAPER_WORDS)
+        papers = [(d, *self.paper_questions(d)) for d in documents]
+        papers = [p for p in papers if p[1]]
+        if not papers:
+            return None
+        chosen = next((p for p in papers if p[0].id == named), papers[0])  # named, or else the newest paper
+        document, questions, places = chosen
+        have = {q.number for q in questions}
+        return Paper(document, [q for q in questions if not wanted or q.number in wanted], places,
+                     [n for n in wanted if n not in have],
+                     [p[0].filename for p in papers if p is not chosen] if chosen[0].id != named else [])
+
+    def paper_questions(self, document: DocumentRecord) -> tuple[list[rag.PaperQuestion], dict[int, str]]:
+        """A document's numbered questions (none if it isn't a test or worksheet), and where each one is."""
+        key = (self.id, document.id, document.content_hash)
+        if key not in _PAPERS:
+            text, marks = self.document_text(document)
+            questions = rag.paper_questions(text)
+            places = {q.number: location(next(m for at, m in reversed(marks) if at <= q.start)) for q in questions}
+            _PAPERS[key] = (questions, places)
+        return _PAPERS[key]
+
+    def document_text(self, document: DocumentRecord) -> tuple[str, list[tuple[int, dict]]]:
+        """A document's whole text in order, and where each passage of it starts (with its page or section)."""
+        parts, marks, previous, offset = [], [], "", 0
+        for text, metadata in self.index.read([f"{document.id}:{i}" for i in range(document.chunks)]):
+            shown = _without_overlap(previous, text)
+            previous = text
+            marks.append((offset, metadata))
+            parts.append(shown)
+            offset += len(shown) + 1
+        return "\n".join(parts), marks
+
+    def solve_stream(self, item: rag.PaperQuestion, llm=None) -> Iterator[str]:
+        """The model's working for one question of a paper, ending in its answer."""
+        return (llm or self.vault.llm).stream(rag.solve_prompt(item), system=rag.SOLVE_SYSTEM,
+                                              max_tokens=SOLVE_MAX_TOKENS)
+
     # --- summaries -------------------------------------------------------------------------------
 
     def summary_document(self, question: str) -> DocumentRecord | None:
@@ -460,6 +507,18 @@ class Project:
             return ImportResult(passage.source, "error", "The page could not be downloaded again.")
         name = re.sub(r"[^\w.-]+", "-", f"{web.domain(page.url)}-{passage.where}")[:80].strip("-") + ".html"
         return self.add_bytes(name, page.html)
+
+
+_PAPERS: dict = {}   # (project, document, content) -> its parsed questions: parsing a long paper takes a moment
+
+
+@dataclass
+class Paper:
+    document: DocumentRecord
+    questions: list[rag.PaperQuestion]   # the ones asked for, in order
+    places: dict[int, str]               # question number -> "page 3"
+    missing: list[int]                   # numbers asked for that the paper doesn't have
+    others: list[str]                    # other documents with questions, when the choice was a guess
 
 
 def _without_overlap(previous: str, text: str) -> str:

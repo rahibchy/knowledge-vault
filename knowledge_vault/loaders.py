@@ -51,10 +51,36 @@ def load_pdf(data: bytes) -> list[Section]:
     from pypdf import PdfReader
 
     reader = PdfReader(io.BytesIO(data))
-    return [
-        Section(_unwrap(page.extract_text() or ""), {"page": number})
-        for number, page in enumerate(reader.pages, start=1)
-    ]
+    pages = [_unspace(_unwrap(page.extract_text() or "")) for page in reader.pages]
+    return [Section(text, {"page": number}) for number, text in enumerate(_without_running_header(pages), start=1)]
+
+
+_SPACED = re.compile(r"\b[A-Z](?: {1,2}[A-Z]){3,}\b")
+_PAGE_MARK = re.compile(r"\bPage \d+ of \d+\b\s*")
+
+
+def _unspace(text: str) -> str:
+    """Letter-spaced headings come out of a PDF as "S E T  A": make them "SET A" again, so search and quotes
+    can read them."""
+    return _SPACED.sub(lambda m: " ".join(w.replace(" ", "") for w in m.group().split("  ")), text)
+
+
+def _without_running_header(pages: list[str]) -> list[str]:
+    """Drop the header repeated at the top of every page ("SET A Aptitude Test Page 7 of 12"). It says nothing
+    about the page, yet it would be searched and quoted as if it did."""
+    heads = {}
+    for text in pages:
+        mark = _PAGE_MARK.search(text[:200])
+        if mark:
+            heads[text[:mark.start()].strip()] = heads.get(text[:mark.start()].strip(), 0) + 1
+    common = {head for head, count in heads.items() if count >= 2}
+    cleaned = []
+    for text in pages:
+        mark = _PAGE_MARK.search(text[:200])
+        if mark and text[:mark.start()].strip() in common:
+            text = text[mark.end():]
+        cleaned.append(text)
+    return cleaned
 
 
 def _unwrap(text: str) -> str:
