@@ -398,7 +398,9 @@ class Project:
         chosen = next((p for p in papers if p[0].id == named), papers[0])  # named, or else the newest paper
         document, questions, places = chosen
         have = {q.number for q in questions}
-        return Paper(document, [q for q in questions if not wanted or q.number in wanted], places,
+        last = rag.last_questions(question)
+        asked = questions[-last:] if last else [q for q in questions if not wanted or q.number in wanted]
+        return Paper(document, asked, places,
                      [n for n in wanted if n not in have],
                      [p[0].filename for p in papers if p is not chosen] if chosen[0].id != named else [])
 

@@ -36,7 +36,8 @@ CONTRACT = """1. Rent. The monthly rent is $1,150.00, due on the 1st.
     ("Solve question 12", [12]),
     ("answer questions 3 to 5 and 9", [3, 4, 5, 9]),
     ("What is the answer to q7?", [7]),
-    ("Answer the first 10 questions", []),
+    ("Answer the first 10 questions", list(range(1, 11))),
+    ("Answer the last 5 questions", []),  # which ones depends on the paper
 ])
 def test_requests_to_answer_a_papers_questions(question, numbers):
     assert rag.paper_task(question) == numbers
@@ -108,6 +109,8 @@ def test_the_project_finds_the_paper_and_the_questions_asked_for(project):
     project.add_bytes("aptitude-test.txt", PAPER.encode())
     paper = project.question_paper("Answer all the questions")
     assert paper.document.filename == "aptitude-test.txt" and len(paper.questions) == 5
+    assert [q.number for q in project.question_paper("Answer the last 2 questions").questions] == [4, 5]
+    assert [q.number for q in project.question_paper("Answer the first 2 questions").questions] == [1, 2]
     some = project.question_paper("Answer questions 2 and 7")
     assert [q.number for q in some.questions] == [2] and some.missing == [7]
     assert project.question_paper("How much is the deposit?") is None

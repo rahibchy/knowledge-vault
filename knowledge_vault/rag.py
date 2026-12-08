@@ -496,6 +496,7 @@ _PAPER_TASK = re.compile(
     rf"|\banswers? (?:to|for){_WHICH}\W+(?:questions?|problems?|q\.?\s*\d)\b", re.I)
 _ASKED_NUMBERS = re.compile(
     r"\b(?:questions?|q|problems?|nos?|numbers?)\.?\s*#?\s*(\d{1,3}(?:\s*(?:-|–|to|through|and|&|,)\s*\d{1,3})*)\b", re.I)
+_FIRST_OR_LAST = re.compile(r"\b(first|last)\s+(\d{1,3})\s+(?:questions|problems)\b", re.I)
 _ITEM_START = re.compile(r"(?:(?<=\s)|^)(\d{1,3})\.\s+(?=\S)")
 _DIRECTIONS = re.compile(r"Directions? for questions? (\d{1,3})\s*(?:-|–|to|through|and)\s*(\d{1,3})", re.I)
 _OPTION = re.compile(r"\(([A-E])\)\s*(.*?)(?=\s*\([A-E]\)|$)", re.S)
@@ -521,11 +522,20 @@ def paper_task(question: str) -> list[int] | None:
     if not _PAPER_TASK.search(question):
         return None
     numbers: list[int] = []
+    first = _FIRST_OR_LAST.search(question)
+    if first and first.group(1).lower() == "first":
+        return list(range(1, min(int(first.group(2)), 200) + 1))
     for found in _ASKED_NUMBERS.finditer(question):
         for first, last in re.findall(r"(\d{1,3})(?:\s*(?:-|–|to|through)\s*(\d{1,3}))?", found.group(1)):
             a, b = int(first), int(last or first)
             numbers.extend(range(a, min(b, a + 200) + 1) if b >= a else [a])
     return list(dict.fromkeys(numbers))
+
+
+def last_questions(question: str) -> int:
+    """For "answer the last 5 questions": 5. Otherwise 0."""
+    found = _FIRST_OR_LAST.search(question)
+    return int(found.group(2)) if found and found.group(1).lower() == "last" else 0
 
 
 def paper_questions(text: str) -> list[PaperQuestion]:
