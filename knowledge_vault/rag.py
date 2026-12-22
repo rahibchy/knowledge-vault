@@ -1,5 +1,6 @@
 """Retrieval-augmented answering: pick passages, keep the prompt short, cite, and check the answer's figures."""
 
+import difflib
 import re
 from dataclasses import dataclass
 
@@ -490,10 +491,25 @@ QUOTE_MIN_SCORE = 0.40   # below this a passage is a weak match: don't quote a l
 # Only words like these may stand between "answer" and "questions": "answer the security questions on the form"
 # is about a form, not a request to sit a test.
 _WHICH = r"(?:\W+(?:all|the|of|every|each|these|those|this|its|remaining|rest|following|first|last|next|other|\d+))*"
+_ASKED = r"(?:questions?|problems?|q\.?\s*\d+|mcqs?|test|exam|quiz|paper|worksheet)"
 _PAPER_TASK = re.compile(
-    rf"\b(?:answer|solve|attempt|work out|complete|go through){_WHICH}\W+(?:questions?|problems?|q\.?\s*\d)\b"
-    r"|^\W*(?:all|every)(?: of)? (?:the )?(?:questions|problems)\W*$"
-    rf"|\banswers? (?:to|for){_WHICH}\W+(?:questions?|problems?|q\.?\s*\d)\b", re.I)
+    rf"\b(?:answer|solve|attempt|work out|complete|go through){_WHICH}\W+{_ASKED}\b"
+    r"|^\W*(?:all|every)(?: of)? (?:the )?(?:questions|problems|mcqs)\W*$"
+    rf"|\banswers? (?:to|for){_WHICH}\W+{_ASKED}\b", re.I)
+_TASK_WORDS = ["question", "questions", "answer", "solve"]
+_NOT_TYPOS = {"quest", "quests"}
+
+
+def _without_typos(text: str) -> str:
+    """ "Answer all the quesions" means questions: fix near-misses of the few words a paper request needs.
+    Real words that start with one ("answered", "questionable") are left alone."""
+    def fix(match: re.Match) -> str:
+        word = match.group().lower()
+        if len(word) < 4 or word in _NOT_TYPOS or any(word.startswith(w) for w in _TASK_WORDS):
+            return match.group()
+        close = difflib.get_close_matches(word, _TASK_WORDS, n=1, cutoff=0.8)
+        return close[0] if close else match.group()
+    return re.sub(r"[A-Za-z]+", fix, text)
 _ASKED_NUMBERS = re.compile(
     r"\b(?:questions?|q|problems?|nos?|numbers?)\.?\s*#?\s*(\d{1,3}(?:\s*(?:-|–|to|through|and|&|,)\s*\d{1,3})*)\b", re.I)
 _FIRST_OR_LAST = re.compile(r"\b(first|last)\s+(\d{1,3})\s+(?:questions|problems)\b", re.I)
@@ -519,6 +535,7 @@ class PaperQuestion:
 
 def paper_task(question: str) -> list[int] | None:
     """None: the question doesn't ask to answer a paper's questions. []: all of them. Else the numbers asked for."""
+    question = _without_typos(question)
     if not _PAPER_TASK.search(question):
         return None
     numbers: list[int] = []

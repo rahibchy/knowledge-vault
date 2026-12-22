@@ -444,8 +444,8 @@ def render_paper(message: dict) -> None:
     if pictures:
         numbers = (f"{pictures[0]} to {pictures[-1]}" if len(pictures) > 2
                    and pictures == list(range(pictures[0], pictures[-1] + 1)) else ", ".join(map(str, pictures)))
-        st.caption(f":material/image: Not answered: {numbers}. These questions are pictures, and only a document's "
-                   "text can be read.")
+        which = "This question is a picture" if len(pictures) == 1 else "These questions are pictures"
+        st.caption(f":material/image: Not answered: {numbers}. {which}, and only a document's text can be read.")
     if paper["missing"]:
         st.caption(f"Not in the paper: question {', '.join(map(str, paper['missing']))}.")
     if paper["stopped"]:

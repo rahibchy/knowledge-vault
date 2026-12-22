@@ -38,6 +38,11 @@ CONTRACT = """1. Rent. The monthly rent is $1,150.00, due on the 1st.
     ("What is the answer to q7?", [7]),
     ("Answer the first 10 questions", list(range(1, 11))),
     ("Answer the last 5 questions", []),  # which ones depends on the paper
+    ("Answer all the quesions", []),     # typos still count
+    ("anwser all qestions", []),
+    ("solve qustion 4", [4]),
+    ("Answer the test", []),
+    ("Solve all the MCQs", []),
 ])
 def test_requests_to_answer_a_papers_questions(question, numbers):
     assert rag.paper_task(question) == numbers
@@ -47,6 +52,7 @@ def test_requests_to_answer_a_papers_questions(question, numbers):
     "How do I answer the security questions on the form?", "What is the answer to my tax question?",
     "Who answers questions about my bill?", "How much is the late fee if I pay rent 10 days late?",
     "Summarize the refund policy", "Do I need to complete the questionnaire?",
+    "Who answered the questions about my bill?", "Is that answer questionable?", "Do these questions apply to me?",
 ])
 def test_other_questions_are_not_about_a_paper(question):
     assert rag.paper_task(question) is None
