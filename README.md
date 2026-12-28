@@ -90,3 +90,7 @@ docs/               guide, method, evaluation
 - Scanned PDFs and pictures are not read (no OCR).
 - Folders are checked when you open a project or click **Check for changes now**, not watched live.
 - The data folder is not encrypted. Use your operating system's disk encryption.
+
+## Licence
+
+[MIT](LICENSE).
