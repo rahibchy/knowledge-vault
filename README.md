@@ -51,7 +51,7 @@ These are small, hand-made checks, not benchmarks. The held-out misses: asked "W
 
 ## Run it locally
 
-You need Python 3.11 to 3.13 and [Ollama](https://ollama.com). The downloads are about 3.3 GB for the model and 80 MB for search.
+You need Python 3.11 to 3.14 and [Ollama](https://ollama.com). The downloads are about 3.3 GB for the model and 80 MB for search.
 
 ```bash
 git clone https://github.com/rahibchy/knowledge-vault.git
