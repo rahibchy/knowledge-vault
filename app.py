@@ -9,6 +9,7 @@ import threading
 import time
 from dataclasses import dataclass, field, replace
 from datetime import date
+from urllib.parse import urlsplit
 
 import streamlit as st
 
@@ -235,6 +236,25 @@ def md_escape(text: str) -> str:
     return re.sub(r"([\\`*_\[\]<>#|~$])", r"\\\1", text)
 
 
+def no_images(text: str) -> str:
+    """Markdown from documents, models or people, with images left as text: showing one would contact its server."""
+    return text.replace("![", "!\\[")
+
+
+def plain_text(text: str, style: str) -> None:
+    """Text shown exactly as written. st.html reads no Markdown, so nothing in it can load from elsewhere."""
+    st.html(f"<div style='white-space:pre-wrap;{style}'>{html.escape(text)}</div>")
+
+
+def stream_answer(tokens) -> str:
+    """Like st.write_stream, but never draws an image. Returns the text as the model wrote it."""
+    box, text = st.empty(), ""
+    for token in tokens:
+        text += token
+        box.markdown(no_images(text))
+    return text
+
+
 def highlight_citations(text: str, passages: list[rag.Passage]) -> str:
     """[1] becomes a blue badge for a document and a violet one for a web page."""
     web_numbers = {p.number for p in passages if p.origin == "web"}
@@ -277,7 +297,8 @@ def browse_for_folder() -> str:
     code = ("import tkinter as t, tkinter.filedialog as f; r = t.Tk(); r.withdraw(); "
             "r.attributes('-topmost', True); print(f.askdirectory(title='Choose a folder for KnowledgeVault'))")
     try:
-        result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=600)
+        result = subprocess.run([sys.executable, "-X", "utf8", "-c", code], capture_output=True, encoding="utf-8",
+                                timeout=600)  # utf8: folder names in any script
         return result.stdout.strip()
     except Exception:
         return ""
@@ -314,25 +335,60 @@ def save_message(project: Project, role: str, payload: dict, question: str = "")
         project.add_message(st.session_state.chat_id, role, payload)
 
 
+def chat_button(project: Project, chat) -> None:
+    """A chat in the sidebar. The open one also has a button to delete it."""
+    active = chat.id == st.session_state.chat_id
+    left, right = st.columns([5, 1], vertical_alignment="center") if active else (st, None)
+    if left.button(md_escape(chat.title), key=f"chat-{chat.id}", type="secondary" if active else "tertiary",
+                   icon=":material/chat_bubble:" if active else None, width="stretch"):
+        st.session_state.chat_id = chat.id
+        st.session_state.view = "Ask"
+        st.session_state.pop("web_offer", None)
+        st.rerun()
+    if active and right.button("", icon=":material/delete:", type="tertiary", key=f"del-chat-{chat.id}",
+                               help="Delete this chat", disabled=(project.id, chat.id) in paper_jobs()):
+        project.delete_chat(chat.id)
+        st.session_state.chat_id = None
+        st.session_state.pop("web_offer", None)
+        st.rerun()
+
+
 # --- model settings -------------------------------------------------------------------------------
 
 def choose_model(project: Project) -> None:
     """Any provider and model, saved per project. API keys typed here stay in this browser session."""
     current = model_config(project)
+    saved = {"provider": current.provider, "model": current.model, "base_url": current.base_url}
+    # Save only what is changed here. If another window saved something else since this one last drew, the controls
+    # get new keys so they start again from what is saved, and nothing old is written back.
+    flag = f"model-changed-{project.id}"  # cleared only once acted on: a click elsewhere can restart this run
+    changed = st.session_state.get(flag, False)
+    seen = st.session_state.get(f"model-seen-{project.id}", saved)
+    version = st.session_state.get(f"model-version-{project.id}", 0)
+    if seen != saved:
+        changed, version = False, version + 1
+        st.session_state.pop(flag, None)
+        st.session_state[f"model-version-{project.id}"] = version
+    st.session_state[f"model-seen-{project.id}"] = saved
+    suffix = f"-{version}" if version else ""
+
+    def touched():
+        st.session_state[flag] = True
+
     options = [p for p in PROVIDERS if not demo or (not PROVIDERS[p].local and p != "custom")]
     if current.provider not in options:
         options.insert(0, current.provider)
 
     provider = st.selectbox("Provider", options, index=options.index(current.provider),
                             format_func=lambda p: PROVIDERS[p].label if p in PROVIDERS else p,
-                            key=f"provider-{project.id}")
+                            key=f"provider-{project.id}{suffix}", on_change=touched)
     spec = PROVIDERS.get(provider, PROVIDERS["custom"])
     same = provider == current.provider
 
     api_key = current.api_key if same else api_key_from_env(provider)
     if spec.needs_key or provider == "custom":
         typed = st.text_input(
-            "API key", type="password", key=f"key-{provider}",
+            "API key", type="password", key=f"key-{provider}", on_change=touched,
             value=st.session_state.api_keys.get(provider, ""),
             placeholder="Using the key from your environment" if api_key else "Paste your API key",
             help="Kept for this browser session only. Never written to disk."
@@ -345,9 +401,10 @@ def choose_model(project: Project) -> None:
     base_url = current.base_url if same else ""
     # The online demo never takes an address from visitors: it would let them make the server call any URL.
     if not demo and (provider == "custom" or spec.local and st.toggle(
-            "Use a different server address", key=f"custom-url-{project.id}-{provider}",
+            "Use a different server address", key=f"custom-url-{project.id}-{provider}{suffix}", on_change=touched,
             value=bool(base_url and base_url != spec.base_url))):
-        base_url = st.text_input("Server address", value=base_url or spec.base_url, key=f"url-{project.id}-{provider}",
+        base_url = st.text_input("Server address", value=base_url or spec.base_url,
+                                 key=f"url-{project.id}-{provider}{suffix}", on_change=touched,
                                  placeholder="https://your-endpoint/v1",
                                  help="Any server that speaks the OpenAI chat completions API").strip()
 
@@ -358,16 +415,20 @@ def choose_model(project: Project) -> None:
     preferred = current.model if same else spec.default_model
     if f"{preferred}:latest" in models:
         preferred = f"{preferred}:latest"
-    elif models and preferred not in models and not spec.local:
+    elif models and preferred not in models and not spec.local and not (same and current.model):
         preferred = ""  # a hosted provider's live list wins over our built-in suggestion
     choices = list(dict.fromkeys(([preferred] if preferred else []) + models))
-    model = st.selectbox("Model", choices, index=0 if choices else None, key=f"model-{project.id}-{provider}",
+    model = st.selectbox("Model", choices, index=0 if choices else None,
+                         key=f"model-{project.id}-{provider}{suffix}", on_change=touched,
                          accept_new_options=True, placeholder="Type a model name",
                          help="Pick from the list, or type any model name the provider offers") or ""
 
     chosen = {"provider": provider, "model": model, "base_url": base_url}
-    if chosen != {"provider": current.provider, "model": current.model, "base_url": current.base_url}:
+    fills_a_blank = same and model and not current.model
+    if chosen != saved and (changed or fills_a_blank):
         save_model(project, chosen)
+        st.session_state[f"model-seen-{project.id}"] = chosen
+    st.session_state.pop(flag, None)
 
     status = check_model(model_config(project))
     if status.ready:
@@ -407,8 +468,7 @@ def render_passages(passages: list[rag.Passage], project: Project | None = None,
         else:
             label = f"**[{p.number}]** {md_escape(p.label)} :gray[· {match_strength(p.score)}]"
         with st.expander(label, expanded=open_first and i == 0):
-            st.markdown(f"<div style='white-space:pre-wrap;font-size:0.9rem'>{html.escape(p.text)}</div>",
-                        unsafe_allow_html=True)
+            plain_text(p.text, "font-size:0.9rem")
             if p.origin == "web":
                 st.caption(f"[Open the page]({p.url})")
                 if project and not demo and st.button("Save this page to the project", icon=":material/bookmark_add:",
@@ -438,7 +498,7 @@ def render_paper(message: dict) -> None:
         label = (f"**{md_escape(paper_line(r))}**" if r.get("choice") else
                  f"**{r['number']}.** :orange[not sure: no single answer was given]")
         with st.expander(label):
-            st.markdown(r["working"].replace("$", "\\$"))
+            st.markdown(no_images(r["working"]).replace("$", "\\$"))
             if r.get("where"):
                 st.caption(f"Question {r['number']}, {md_escape(paper['filename'])}, {r['where']}")
     if pictures:
@@ -451,7 +511,7 @@ def render_paper(message: dict) -> None:
     if paper["stopped"]:
         st.caption(":material/stop_circle: Stopped before the end.")
     if paper["error"]:
-        st.error(f"The language model returned an error: {paper['error']}", icon=":material/error:")
+        st.error(no_images(f"The language model returned an error: {paper['error']}"), icon=":material/error:")
     if paper["others"]:
         st.caption(f"Other documents with questions: {md_escape(', '.join(paper['others']))}. Name one in your "
                    "question to use it instead.")
@@ -471,7 +531,7 @@ def render_answer(message: dict, project: Project, key: str) -> None:
         render_passages(passages, project, key, open_first=True)
         return
     if message.get("error"):
-        st.error(message["content"], icon=":material/error:")
+        st.error(no_images(message["content"]), icon=":material/error:")
         render_passages(passages, project, key)
         return
     if message.get("web_query"):
@@ -479,7 +539,7 @@ def render_answer(message: dict, project: Project, key: str) -> None:
     if message.get("quotes"):
         st.caption(":material/format_quote: From your documents")
         render_quotes(message["quotes"])
-    st.markdown(highlight_citations(message["content"], passages))
+    st.markdown(no_images(highlight_citations(message["content"], passages)))
     if message.get("flagged"):
         st.warning(f"Check this answer: {', '.join(message['flagged'])} doesn't appear in the sources it was given.",
                    icon=":material/fact_check:")
@@ -522,7 +582,7 @@ def answer(project: Project, question: str, llm: LLM, status: Status, web_passag
         with st.spinner(f"Reading {len(passages)} {noun}..."):
             tokens = iter(tokens)
             first = next(tokens, "")
-        text = st.write_stream(itertools.chain([first], tokens))
+        text = stream_answer(itertools.chain([first], tokens))
     except Exception as error:  # model went away, rate limit, bad key...
         message = {"content": f"The language model returned an error: {error}", "error": True,
                    "retrieved": [p.to_dict() for p in passages]}
@@ -545,7 +605,7 @@ def web_offer(project: Project, question: str, key: str) -> None:
     if demo:
         return
     if not project.allow_web:
-        st.caption(":material/wifi_off: Offline. Web lookup is off for this project; turn it on in **Settings**.")
+        st.caption(":material/public_off: Web lookup is off for this project; turn it on in **Settings**.")
         return
     offer = st.session_state.get("web_offer")
     if offer and offer["key"] == key:
@@ -603,13 +663,11 @@ with st.sidebar:
             st.rerun()
         chats = [] if demo else project.chats()
         for chat in chats[:30]:
-            active = chat.id == st.session_state.chat_id
-            if st.button(chat.title, key=f"chat-{chat.id}", type="secondary" if active else "tertiary",
-                         icon=":material/chat_bubble:" if active else None, width="stretch"):
-                st.session_state.chat_id = chat.id
-                st.session_state.view = "Ask"
-                st.session_state.pop("web_offer", None)
-                st.rerun()
+            chat_button(project, chat)
+        if chats[30:]:
+            with st.expander("Older chats", expanded=st.session_state.chat_id in {c.id for c in chats[30:]}):
+                for chat in chats[30:]:
+                    chat_button(project, chat)
         if demo:
             st.caption("Chats in the online demo are not saved.")
 
@@ -654,7 +712,9 @@ if status.ready:
     warm_up(config)
 
 st.title(project.name)
-mode = ":material/public: web lookup allowed" if project.allow_web else ":material/wifi_off: offline"
+hosted = status.ready and urlsplit(config.url).hostname not in {"localhost", "127.0.0.1", "::1"}
+mode = (":material/public: web lookup allowed" if project.allow_web
+        else ":material/cloud: hosted model" if hosted else ":material/wifi_off: offline")
 answered_by = f"answers by **{md_escape(config.model)}**" if status.ready else "search only (no model connected)"
 st.caption(f"{len(documents)} document{'s' * (len(documents) != 1)} · {answered_by} · {mode}")
 
@@ -719,8 +779,7 @@ def paper_progress(key: tuple) -> None:
             st.markdown("  \n".join(md_escape(paper_line(r)) for r in job.results))
         if not job.stopped and job.current:
             st.caption(f"Working on question {job.current}...")
-            st.markdown(f"<div style='white-space:pre-wrap;font-size:0.8rem;opacity:0.6'>"
-                        f"{html.escape(recent_lines(job.working))}</div>", unsafe_allow_html=True)
+            plain_text(recent_lines(job.working), "font-size:0.8rem;opacity:0.6")
         if job.stopped:
             st.caption("Stopping...")
         elif st.button("Stop", icon=":material/stop_circle:", key=f"stop-paper-{key}"):
@@ -735,7 +794,7 @@ def view_ask() -> None:
     for i, message in enumerate(messages):
         with st.chat_message(message["role"], avatar=AVATARS[message["role"]]):
             if message["role"] == "user":
-                st.markdown(message["content"])
+                st.markdown(no_images(message["content"]))
             else:
                 render_answer(message, project, f"m{i}")
                 if i == len(messages) - 1 and status.ready and not message.get("web_query") and not message.get("paper"):
@@ -795,7 +854,7 @@ def view_ask() -> None:
         st.session_state.pop("web_offer", None)
         st.session_state.asked = st.session_state.get("asked", 0) + 1
         with st.chat_message("user", avatar=AVATARS["user"]):
-            st.markdown(question)
+            st.markdown(no_images(question))
         save_message(project, "user", {"content": question}, question)
         with st.chat_message("assistant", avatar=AVATARS["assistant"]):
             message = answer(project, question, llm, status, history=chat_history(messages))
@@ -964,11 +1023,10 @@ def view_settings() -> None:
     if demo:
         st.caption("Web lookup is off in the online demo.")
     else:
-        allowed = st.toggle("Allow this project to search the web when I ask", value=project.allow_web,
-                            key=f"web-toggle-{project.id}")
-        if allowed != project.allow_web:
-            project.update_settings(allow_web=allowed)
-            st.rerun()
+        key = f"web-toggle-{project.id}"
+        st.session_state[key] = project.allow_web  # show what is saved, even if another window changed it
+        st.toggle("Allow this project to search the web when I ask", key=key,
+                  on_change=lambda: project.update_settings(allow_web=st.session_state[key]))
         st.caption("Off by default. When on, you can choose to search the web after an answer. You see and can edit "
                    "the search before it is sent, and only that search leaves this computer, never your documents. "
                    f"Search uses {web.default_provider().name}. To search the whole web, set KV_BRAVE_API_KEY "
@@ -976,13 +1034,18 @@ def view_settings() -> None:
 
     if not demo:
         st.markdown("#### Project")
-        name = st.text_input("Name", value=project.name, key=f"rename-{project.id}")
-        if name.strip() and name.strip() != project.name:
+        name_key = f"rename-{project.id}"
+
+        def rename():
             try:
-                project.rename(name)
-                st.rerun()
+                project.rename(st.session_state[name_key])
             except ValueError as error:
-                st.error(str(error))
+                st.session_state["rename-error"] = str(error)
+
+        st.session_state[name_key] = project.name
+        st.text_input("Name", key=name_key, on_change=rename)
+        if problem := st.session_state.pop("rename-error", ""):
+            st.error(problem)
         with st.expander(":material/delete: Delete this project"):
             st.markdown(f"Removes **{md_escape(project.name)}**: its index, chats and settings. "
                         "Your files are not touched.")

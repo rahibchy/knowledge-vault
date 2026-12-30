@@ -5,9 +5,11 @@ it is used automatically.
 """
 
 import argparse
+import os
 import sys
 import textwrap
 from dataclasses import replace
+from pathlib import Path
 
 from .llm import PROVIDERS
 from .rag import NOT_FOUND, QUOTE_MIN_SCORE, best_lines, cited, finish, read_choice, unsupported_figures
@@ -204,7 +206,12 @@ def main(argv: list[str] | None = None) -> int:
                 print("No folders yet. Add one: python -m knowledge_vault folder add PATH")
             return 0
         if args.action == "remove":
-            print(f"Removed the folder and {project.remove_folder(args.path)} documents indexed from it.")
+            typed = os.path.normcase(Path(args.path.strip().strip('"')).expanduser().resolve())
+            stored = next((f.path for f in project.folders() if os.path.normcase(f.path) == typed), None)
+            if stored is None:
+                print(f"'{args.path}' is not a folder of this project. See: folder list")
+                return 1
+            print(f"Removed the folder and {project.remove_folder(stored)} documents indexed from it.")
             return 0
         try:
             report = project.preview(args.path)

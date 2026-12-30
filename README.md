@@ -14,7 +14,7 @@ A private AI for your own documents: point it at a folder, ask questions, and ge
 
 ## Key features
 
-- **Answers you can check.** The matching line from your document is quoted first, and numbered citations open the passage used. Code checks the citations and flags any figure that isn't in the sources.
+- **Answers you can check.** The matching line from your document is quoted first, and numbered citations open the passage used. Code checks the citations and flags figures of two or more digits that aren't in the sources.
 - **Says when it doesn't know.** If nothing relevant is found, it says "I couldn't find that in your documents" without asking the model.
 - **Separate projects.** Each project has its own folders, search index and chats. A question in one never searches another.
 - **Careful with folders.** You see a preview before anything is read. Files that may hold passwords are skipped, and files that look personal are left out unless you tick them.
@@ -87,6 +87,7 @@ docs/               guide, method, evaluation
 
 - A small model on a laptop is slower and less reliable than a large hosted one. Check the source before relying on an answer.
 - It can stretch a similar document to fit a question. The citation makes this easy to spot.
+- Built and tested for English only. The search model is an English one, so questions or documents in other languages (Bangla, for example) get unrelated matches.
 - Scanned PDFs and pictures are not read (no OCR).
 - Folders are checked when you open a project or click **Check for changes now**, not watched live.
 - The data folder is not encrypted. Use your operating system's disk encryption.

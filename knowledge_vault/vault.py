@@ -6,12 +6,14 @@ question asked in one project only ever searches that project.
 
 import hashlib
 import re
-import shutil
 import uuid
+from collections import Counter
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path, PurePath
+
+from chromadb.errors import ChromaError
 
 from . import crawler, facts, loaders, rag, web
 from .config import Settings, load_settings
@@ -138,7 +140,9 @@ class Project:
             self.record.name = name
 
     def update_settings(self, **changes) -> None:
-        self.record.settings = {**self.record.settings, **changes}
+        # Read them again: another window may have changed them since this object was made.
+        saved = next((r.settings for r in self.vault.db.projects() if r.id == self.id), self.record.settings)
+        self.record.settings = {**saved, **changes}
         self.vault.db.update_project(self.id, settings=self.record.settings)
 
     @property
@@ -158,7 +162,24 @@ class Project:
     # --- documents -------------------------------------------------------------------------------
 
     def documents(self) -> list[DocumentRecord]:
-        return self.vault.db.documents(self.id)
+        """Files that share a name are shown with as much of their folder as tells them apart ("2025/lease.txt")."""
+        documents = self.vault.db.documents(self.id)
+        count = Counter(d.filename.lower() for d in documents)
+        shown = []
+        for d in documents:
+            if d.path and count[d.filename.lower()] > 1:
+                parts = Path(d.path).parts
+                others = [Path(o.path).parts for o in documents
+                          if o.path and o.id != d.id and o.filename.lower() == d.filename.lower()]
+                length = 2
+                while length < len(parts) and any(o[-length:] == parts[-length:] for o in others):
+                    length += 1
+                d = replace(d, filename="/".join(parts[-length:]))
+            shown.append(d)
+        return shown
+
+    def _names(self) -> dict[str, str]:
+        return {d.id: d.filename for d in self.documents()}
 
     def _index_bytes(self, filename: str, data: bytes, path: str = "") -> ImportResult:
         filename = PurePath(filename).name
@@ -184,9 +205,13 @@ class Project:
                     size_bytes=len(data), chunks=len(chunks), content_hash=content_hash, added_at=now(), path=path,
                 ), [(c.id, f"{filename}\n{c.text}") for c in chunks], found_facts)
             except Exception:
-                self.index.delete(document_id)  # never leave passages the catalog doesn't know about
+                if not self.vault.db.document_by_hash(self.id, content_hash):
+                    self.index.delete(document_id)  # never leave passages the catalog doesn't know about
                 raise
         except Exception as error:
+            twin = self.vault.db.document_by_hash(self.id, content_hash)
+            if twin:  # the same file was imported at the same moment, and that import won
+                return ImportResult(filename, "duplicate", f"Same content as {twin.filename}.")
             return ImportResult(filename, "error", str(error) or error.__class__.__name__)
         return ImportResult(filename, "added", f"Added {len(chunks)} passages.", len(chunks))
 
@@ -198,7 +223,15 @@ class Project:
         path = Path(str(path).strip().strip('"')).expanduser().resolve()
         if not path.is_file():
             return ImportResult(path.name, "error", f"File not found: {path}")
-        return self._index_bytes(path.name, path.read_bytes(), str(path))
+        data = path.read_bytes()
+        result = self._index_bytes(path.name, data, str(path))
+        if result.status != "error":  # an edited file replaces what was indexed from it before
+            current = hashlib.sha256(data).hexdigest()
+            for old in self.vault.db.documents(self.id):
+                if old.path == str(path) and old.content_hash != current:
+                    self.vault.db.remove_file(self.id, str(path))
+                    self._release(old)
+        return result
 
     def remove(self, document_id: str) -> None:
         """The user removed a document. Its files are left out of their folders from now on, or the next
@@ -240,21 +273,55 @@ class Project:
     def remove_folder(self, path: str) -> int:
         """Forget a folder and everything indexed from it. Returns the number of documents removed."""
         self.vault.db.remove_folder(self.id, path)
-        removed = 0
         root = Path(path)
-        for file_path, record in self.vault.db.files(self.id).items():
-            if Path(file_path).is_relative_to(root) and not self._inside_other_folder(Path(file_path)):
-                removed += self._forget_file(file_path, record)
-        return removed
+        gone = {p: record for p, record in self.vault.db.files(self.id).items()
+                if Path(p).is_relative_to(root) and not self._inside_other_folder(Path(p))}
+        return self._forget_files(gone, root)
 
     def _inside_other_folder(self, path: Path) -> bool:
         return any(path.is_relative_to(Path(f.path)) for f in self.folders())
 
-    def _forget_file(self, path: str, record: FileRecord) -> int:
-        self.vault.db.remove_file(self.id, path)
-        if record.document_id and self.vault.db.files_using(self.id, record.document_id) == 0:
-            self._drop(record.document_id)
+    def _forget_files(self, gone: dict[str, FileRecord], removed_folder: Path | None = None) -> int:
+        """Forget files that are no longer there (or changed). Returns how many documents went with them."""
+        for path in gone:  # all of them first, so none is picked as a surviving copy
+            self.vault.db.remove_file(self.id, path)
+        removed = 0
+        for path, record in gone.items():
+            document = next((d for d in self.vault.db.documents(self.id) if d.id == record.document_id), None)
+            if not document or not document.path:  # nothing was indexed, or an upload: only the user removes those
+                continue
+            if document.path == path:
+                removed += self._release(document)
+            elif not self.vault.db.files_using(self.id, document.id):
+                # A file added by hand, outside every folder, stays when a folder's copy of it goes.
+                owner = Path(document.path)
+                if self._inside_other_folder(owner) or (removed_folder and owner.is_relative_to(removed_folder)):
+                    self._drop(document.id)
+                    removed += 1
+        return removed
+
+    def _release(self, document: DocumentRecord) -> int:
+        """The file a document is named after is gone or has changed. If another file holds the same content,
+        index it under that file's name; if none is left, drop it. Returns 1 if the document went away."""
+        copies = {p: r for p, r in self.vault.db.files(self.id).items() if r.document_id == document.id}
+        for path in sorted(copies):
+            try:
+                data = Path(path).read_bytes()
+            except OSError:
+                continue
+            if hashlib.sha256(data).hexdigest() == document.content_hash:
+                break
+        else:
+            if copies:  # none can be read as it was: keep the document, a later sync settles it
+                return 0
+            self._drop(document.id)
             return 1
+        self._drop(document.id)
+        if self._index_bytes(Path(path).name, data, path).status != "added":
+            return 1  # the copies are unrecorded now, so the next sync reads them again
+        for other, record in copies.items():
+            self.vault.db.put_file(self.id, replace(record, status="indexed" if other == path else "duplicate",
+                                                    message=""))
         return 0
 
     def sync(self, progress: Progress | None = None) -> SyncReport:
@@ -274,10 +341,19 @@ class Project:
             for found in scan.files + [f for f in scan.sensitive if str(f.path.relative_to(scan.root)) in approved]:
                 wanted[str(found.path)] = found
 
-        for path, record in known.items():
-            if path not in wanted:
-                self._forget_file(path, record)
-                report.removed.append(Path(path).name)
+        gone = {p: record for p, record in known.items() if p not in wanted}
+        self._forget_files(gone)
+        report.removed += [Path(p).name for p in gone]
+        known = self.vault.db.files(self.id)
+        # Indexes written by earlier versions can name a document after a file that is gone or now holds something else.
+        for document in self.vault.db.documents(self.id):
+            row = known.get(document.path)
+            renamed = row and row.document_id and row.document_id != document.id
+            deleted = (document.path and not row and not Path(document.path).exists()
+                       and self.vault.db.files_using(self.id, document.id))  # none use one added by hand
+            if renamed or deleted:
+                self._release(document)
+        known = self.vault.db.files(self.id)
 
         todo = [f for p, f in wanted.items() if not (p in known and known[p].mtime == f.mtime and known[p].size == f.size
                                                        and known[p].status != "error")]
@@ -299,7 +375,7 @@ class Project:
                 report.unchanged += 1
                 continue
             if previous:  # content changed: drop the old version first
-                self._forget_file(path, previous)
+                self._forget_files({path: previous})
             result = self._index_bytes(found.path.name, data, path)
             document = self.vault.db.document_by_hash(self.id, content_hash)
             status = {"added": "indexed", "duplicate": "duplicate"}.get(result.status, "error")
@@ -317,7 +393,9 @@ class Project:
 
     def dates(self) -> list[tuple[date, "facts.Fact"]]:
         """Every date found in this project's documents, oldest first."""
-        return [(date.fromisoformat(f.value), f) for f in self.vault.db.facts(self.id, "date")]
+        names = self._names()
+        return [(date.fromisoformat(f.value), replace(f, source=names.get(f.document_id, f.source)))
+                for f in self.vault.db.facts(self.id, "date")]
 
     def upcoming(self, today: date | None = None, days: int = 90) -> list[tuple[date, "facts.Fact"]]:
         """Dates in the next `days` days found in this project's documents, soonest first."""
@@ -344,10 +422,22 @@ class Project:
         if self.vault.db.chat_project(chat_id) != self.id:
             raise KeyError("That chat belongs to another project.")
 
+    def delete_chat(self, chat_id: int) -> None:
+        self._check_chat(chat_id)
+        self.vault.db.delete_chat(chat_id)
+
     # --- questions -------------------------------------------------------------------------------
 
     def retrieve(self, question: str, k: int | None = None) -> list[rag.Passage]:
         """Hybrid search in this project only: meaning (vectors) and exact words (BM25), fused."""
+        try:
+            return self._search(question, k)
+        except (ChromaError, AttributeError):  # a passage that is gone comes back with no metadata
+            # The command line added or removed files while the app was open: read the index from disk again.
+            self.index = self.vault.vectors.reopen(self.id)
+            return self._search(question, k)
+
+    def _search(self, question: str, k: int | None) -> list[rag.Passage]:
         if self.index.count() == 0:
             return []
         vector = self.vault.embedder.query(question)
@@ -357,6 +447,10 @@ class Project:
         keyword_hits = {h.id: h for h in vector_hits if h.id in keyword_ids}
         keyword_hits.update({h.id: h for h in self.index.get([i for i in keyword_ids if i not in seen], vector)})
         ordered_keyword_hits = [keyword_hits[i] for i in keyword_ids if i in keyword_hits]
+        names = self._names()
+        for hit in [*vector_hits, *ordered_keyword_hits]:
+            name = names.get(hit.metadata.get("document_id"), hit.metadata.get("source", "unknown"))
+            hit.metadata = {**hit.metadata, "source": name}
         return rag.fuse(vector_hits, ordered_keyword_hits, question, k or self.vault.settings.top_k,
                         self.vault.settings.min_relevance)
 
@@ -539,9 +633,3 @@ def _without_overlap(previous: str, text: str) -> str:
         if previous.endswith(text[:size]):
             return text[size:].lstrip()
     return text
-
-
-def copy_samples(target: Path) -> None:
-    """Copy the sample folders somewhere writable (used by tests)."""
-    for name, folder in SAMPLE_PROJECTS.items():
-        shutil.copytree(folder, target / folder.name, dirs_exist_ok=True)

@@ -23,12 +23,14 @@ SKIPPED_FOLDERS = {
 # Files that hold secrets: never indexed, not even with approval.
 SECRET_FILES = re.compile(
     r"^(\.env(\..*)?|.*\.(pem|key|p12|pfx|kdbx|keychain|gpg|asc)|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|"
-    r"credentials?(\..*)?|secrets?(\..*)?|.*password.*)$", re.I)
+    r".*(credentials?|secrets?)(?![a-z]).*|.*password.*)$", re.I)  # "aws-credentials", not "secretary"
 # Names that suggest personal records: listed in the preview and left out unless the user ticks them.
+# Short names count only when no letter or digit touches them: "_" separates words in file names.
 SENSITIVE_NAMES = re.compile(
-    r"passport|driv(er'?s|ing)[ _-]?licen[cs]e|\bid[ _-]?card|national[ _-]?id|social[ _-]?security|\bssn\b|"
+    r"passport|driv(er'?s|ing)[ _-]?licen[cs]e|(?<![a-z0-9])id[ _-]?card|national[ _-]?id|social[ _-]?security|"
+    r"(?<![a-z0-9])(ssn|p60|w-?2)(?![a-z0-9])|"
     r"bank[ _-]?statement|credit[ _-]?card|medical|diagnos|prescription|health[ _-]?record|lab[ _-]?result|"
-    r"tax[ _-]?return|\bp60\b|\bw-?2\b|payslip|pay[ _-]?stub|salary|birth[ _-]?certificate", re.I)
+    r"tax[ _-]?return|payslip|pay[ _-]?stub|salary|birth[ _-]?certificate", re.I)
 
 # Rough estimates for the preview (a laptop CPU); real speed depends on the files.
 SECONDS_PER_FILE = 0.4    # reading and splitting

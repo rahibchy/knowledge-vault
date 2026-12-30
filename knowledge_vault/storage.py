@@ -313,10 +313,6 @@ class Database:
             rows = db.execute("SELECT role, payload FROM messages WHERE chat_id = ? ORDER BY id", (chat_id,)).fetchall()
         return [{"role": role, **json.loads(payload)} for role, payload in rows]
 
-    def rename_chat(self, chat_id: int, title: str) -> None:
-        with self.connect() as db:
-            db.execute("UPDATE chats SET title = ? WHERE id = ?", (title, chat_id))
-
     def delete_chat(self, chat_id: int) -> None:
         with self.connect() as db:
             db.execute("DELETE FROM chats WHERE id = ?", (chat_id,))

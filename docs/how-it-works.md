@@ -22,7 +22,7 @@ Dates are found with patterns while files are indexed, without a language model.
 4. A number in the question ("uptime fell to 98%") is placed in the table row it falls in, by code. That row is quoted first, and the table's other rows are left out of what the model reads.
 5. The best-matching line is shown at once, quoted from the document, when it matches well.
 6. The top three passages, trimmed to the lines that matter, go to the model with numbered citations.
-7. The answer's citations are checked against the figures in the passages. One that points to a passage without the figures moves to the document that has them, and one that points to nothing is dropped. Figures found in no source are flagged.
+7. The answer's citations are checked against the figures in the passages. One that points to a passage without the figures moves to the document that has them, and one that points to nothing is dropped. Figures found in no source are flagged (single digits are too common to check).
 
 ## Summaries and question papers
 

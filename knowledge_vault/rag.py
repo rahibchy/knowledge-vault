@@ -54,14 +54,6 @@ def is_specific(word: str) -> bool:
         word.isupper() and len(word) >= 2)
 
 
-def to_passages(hits: list[Hit], min_relevance: float) -> list[Passage]:
-    relevant = [h for h in hits if h.score >= min_relevance]
-    return [
-        Passage(number, h.text, h.metadata.get("source", "unknown"), location(h.metadata), h.score)
-        for number, h in enumerate(relevant, start=1)
-    ]
-
-
 def fuse(vector_hits: list[Hit], keyword_hits: list[Hit], question: str, k: int, min_relevance: float) -> list[Passage]:
     """Reciprocal rank fusion of meaning-based and keyword results.
 
@@ -379,7 +371,7 @@ def repair_citations(answer: str, question: str, passages: list[Passage]) -> str
     citation gets one when only one document holds those figures. Claims nothing can confirm are left alone."""
     if not passages or is_refusal(answer):
         return answer
-    figures = {p.number: _figures(p.text) for p in passages}
+    figures = {p.number: _source_figures(p.text) for p in passages}
     words = {p.number: set(terms(p.text)) for p in passages}
     asked = _figures(question)
 
@@ -434,6 +426,24 @@ def _figures(text: str) -> set[str]:
     return found
 
 
+_TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split()
+_ONES = "one two three four five six seven eight nine".split()
+_TEENS = "ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split()
+_NUMBER_WORD = re.compile(rf"\b(?:({'|'.join(_TENS)})(?:[- ]({'|'.join(_ONES)}))?|({'|'.join(_TEENS)}))\b", re.I)
+
+
+def _source_figures(text: str) -> set[str]:
+    """A passage's figures, including those written as words ("thirty days"): an answer says "30 days"."""
+    # shortcut: ten to ninety-nine only; hundreds and thousands in words would need a real number parser.
+    found = _figures(text)
+    for tens, ones, teen in _NUMBER_WORD.findall(text):
+        if teen:
+            found.add(str(10 + _TEENS.index(teen.lower())))
+        else:
+            found.add(str(20 + 10 * _TENS.index(tens.lower()) + (_ONES.index(ones.lower()) + 1 if ones else 0)))
+    return found
+
+
 def unsupported_figures(answer: str, question: str, passages: list[Passage]) -> list[str]:
     """Numbers in the answer that appear in none of the passages it was given (nor in the question).
     A cheap check that catches the commonest small-model mistake: a figure that isn't in the source."""
@@ -441,7 +451,7 @@ def unsupported_figures(answer: str, question: str, passages: list[Passage]) -> 
         return []
     known = _figures(question)
     for p in passages:
-        known |= _figures(p.text)
+        known |= _source_figures(p.text)
     return sorted(_figures(answer) - known)
 
 

@@ -27,8 +27,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from knowledge_vault import rag  # noqa: E402
-from knowledge_vault.config import load_settings  # noqa: E402
-from knowledge_vault.llm import LLM  # noqa: E402
+from knowledge_vault.config import api_key_from_env, load_settings  # noqa: E402
+from knowledge_vault.llm import LLM, PROVIDERS  # noqa: E402
 from knowledge_vault.vault import Vault  # noqa: E402
 
 PROJECTS = {"work": "Lumen Desk (sample)", "home": "Home (sample)"}
@@ -90,8 +90,12 @@ def main() -> int:
         return 0
 
     settings = load_settings()
-    model = replace(settings.model, provider=args.provider or settings.model.provider,
-                    model=args.model or settings.model.model)
+    model = settings.model
+    if args.provider and args.provider != model.provider:
+        # A different provider: start from its defaults, and never send it another provider's key.
+        model = replace(model, provider=args.provider, model=PROVIDERS[args.provider].default_model,
+                        base_url="", api_key=api_key_from_env(args.provider))
+    model = replace(model, model=args.model or model.model)
     llm = LLM(model)
     status = llm.status()
     if not status.ready:

@@ -3,7 +3,9 @@
 import csv
 import io
 import re
+from collections import Counter
 from dataclasses import dataclass, field
+from itertools import zip_longest
 from pathlib import PurePath
 
 
@@ -14,6 +16,8 @@ class Section:
 
 
 def _decode(data: bytes) -> str:
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):  # UTF-16, as older Windows programs save "Unicode" text
+        return data.decode("utf-16", errors="replace")
     for encoding in ("utf-8-sig", "cp1252"):
         try:
             return data.decode(encoding)
@@ -129,7 +133,7 @@ def load_pptx(data: bytes) -> list[Section]:
     sections = []
     for number, slide in enumerate(presentation.slides, start=1):
         parts = []
-        for shape in slide.shapes:
+        for shape in _shapes(slide.shapes):
             if shape.has_text_frame:
                 parts.append(shape.text_frame.text)
             if getattr(shape, "has_table", False) and shape.has_table:
@@ -140,9 +144,18 @@ def load_pptx(data: bytes) -> list[Section]:
     return sections
 
 
+def _shapes(shapes):
+    """Every shape, including those inside groups."""
+    for shape in shapes:
+        if hasattr(shape, "shapes"):
+            yield from _shapes(shape.shapes)
+        else:
+            yield shape
+
+
 def load_html(data: bytes) -> list[Section]:
     """Visible text only (no scripts, styles or navigation), split by heading."""
-    from bs4 import BeautifulSoup
+    from bs4 import BeautifulSoup, NavigableString, Tag
 
     soup = BeautifulSoup(_decode(data), "html.parser")
     for tag in soup(["script", "style", "nav", "header", "footer", "noscript", "svg"]):
@@ -156,11 +169,18 @@ def load_html(data: bytes) -> list[Section]:
         if text:
             sections.append(Section(text, {"section": heading} if heading else {}))
 
-    for element in (soup.body or soup).find_all(["h1", "h2", "h3", "h4", "p", "li", "tr", "pre", "blockquote", "dt", "dd"]):
-        if element.find_parent(["p", "li", "tr", "pre", "blockquote", "dd"]):
+    blocks = ["h1", "h2", "h3", "h4", "p", "li", "tr", "pre", "blockquote", "dt", "dd"]
+    holders = blocks + ["div", "table", "ul", "ol", "dl"]
+    for element in (soup.body or soup).find_all(blocks + ["div"]):
+        if element.find_parent(["h1", "h2", "h3", "h4", "p", "li", "tr", "pre", "blockquote", "dt", "dd"]):
             continue  # already counted as part of its parent
         if element.name == "tr":
             text = " | ".join(" ".join(c.get_text(" ", strip=True).split()) for c in element.find_all(["td", "th"]))
+        elif element.name == "div" and element.find(holders):
+            # Its blocks are read on their own; keep the text written directly in it.
+            loose = [c.get_text(" ", strip=True) for c in element.children
+                     if type(c) is NavigableString or (isinstance(c, Tag) and c.name not in holders and not c.find(holders))]
+            text = " ".join(" ".join(loose).split())
         else:
             text = " ".join(element.get_text(" ", strip=True).split())
         if not text:
@@ -179,12 +199,26 @@ def load_csv(data: bytes) -> list[Section]:
     rows = list(csv.reader(io.StringIO(_decode(data))))
     if not rows:
         return []
-    header, body = rows[0], rows[1:]
-    return [
-        Section("; ".join(f"{h}: {v}" for h, v in zip(header, row) if v.strip()), {"row": number})
-        for number, row in enumerate(body, start=2)
-        if any(v.strip() for v in row)
-    ]
+    # Bank exports and the like put a title above the headings. The headings are the first row that reaches as far
+    # as rows usually do.
+    widths = [max((i + 1 for i, v in enumerate(row) if v.strip()), default=0) for row in rows]
+    counts = Counter(w for w in widths if w)
+    if not counts:
+        return []
+    usual = max(counts, key=lambda w: (counts[w], w))
+    first = next(i for i, w in enumerate(widths) if w)
+    # One cell short is a heading row with an unnamed column ("Name,Plan,"), not a title.
+    unnamed = widths[first] == usual - 1 and sum(bool(v.strip()) for v in rows[first]) >= 2
+    head = first if unnamed else next(i for i, w in enumerate(widths) if w >= usual)
+    header = rows[head]
+    sections = [Section(" | ".join(v for v in row if v.strip()), {"row": number})
+                for number, row in enumerate(rows[:head], start=1) if any(v.strip() for v in row)]
+    for number, row in enumerate(rows[head + 1:], start=head + 2):
+        if any(v.strip() for v in row):
+            sections.append(Section("; ".join(f"{h}: {v}" if h else v
+                                              for h, v in zip_longest(header, row, fillvalue="") if v.strip()),
+                                    {"row": number}))
+    return sections
 
 
 def _table_lines(rows: list[list[str]]) -> list[str]:

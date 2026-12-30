@@ -128,6 +128,7 @@ class VectorStore:
         require_native_libraries()
         import chromadb
 
+        self._path = path
         path.mkdir(parents=True, exist_ok=True)
         self._client = chromadb.PersistentClient(
             path=str(path),
@@ -139,6 +140,14 @@ class VectorStore:
             f"project-{project_id}", metadata={"hnsw:space": "cosine"}, embedding_function=None
         )
         return ProjectIndex(collection)
+
+    def reopen(self, project_id: str) -> "ProjectIndex":
+        """Another process changed the index files, and this one still has the old ones in memory."""
+        from chromadb.api.client import SharedSystemClient
+
+        SharedSystemClient.clear_system_cache()
+        self.__init__(self._path)
+        return self.index(project_id)
 
     def drop(self, project_id: str) -> None:
         try:
