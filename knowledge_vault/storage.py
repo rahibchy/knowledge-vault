@@ -200,6 +200,11 @@ class Database:
                               "ORDER BY path", (project_id,)).fetchall()
         return [FolderRecord(p, json.loads(e), json.loads(ap), a) for p, e, ap, a in rows]
 
+    def set_excluded(self, project_id: str, path: str, excluded: list[str]) -> None:
+        with self.connect() as db:
+            db.execute("UPDATE folders SET excluded = ? WHERE project_id = ? AND path = ?",
+                       (json.dumps(excluded), project_id, path))
+
     def remove_folder(self, project_id: str, path: str) -> None:
         with self.connect() as db:
             db.execute("DELETE FROM folders WHERE project_id = ? AND path = ?", (project_id, path))

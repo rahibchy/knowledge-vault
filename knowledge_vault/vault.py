@@ -201,6 +201,16 @@ class Project:
         return self._index_bytes(path.name, path.read_bytes(), str(path))
 
     def remove(self, document_id: str) -> None:
+        """The user removed a document. Its files are left out of their folders from now on, or the next
+        sync would bring it back. Adding the folder again includes them again."""
+        paths = [Path(p) for p, record in self.vault.db.files(self.id).items() if record.document_id == document_id]
+        for folder in self.folders():
+            inside = {str(p.relative_to(folder.path)) for p in paths if p.is_relative_to(folder.path)}
+            if inside:
+                self.vault.db.set_excluded(self.id, folder.path, sorted(inside.union(folder.excluded)))
+        self._drop(document_id)
+
+    def _drop(self, document_id: str) -> None:
         # Vectors first: if this fails the document is still listed and the user can try again.
         self.index.delete(document_id)
         self.vault.db.remove_document(self.id, document_id)
@@ -243,7 +253,7 @@ class Project:
     def _forget_file(self, path: str, record: FileRecord) -> int:
         self.vault.db.remove_file(self.id, path)
         if record.document_id and self.vault.db.files_using(self.id, record.document_id) == 0:
-            self.remove(record.document_id)
+            self._drop(record.document_id)
             return 1
         return 0
 

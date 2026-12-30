@@ -109,6 +109,23 @@ def test_excluded_subfolders_are_skipped(project, docs):
     assert [d.filename for d in project.documents()] == ["leave.txt"]
 
 
+def test_a_removed_document_stays_out_until_the_folder_is_added_again(project, docs):
+    write(docs / "leave.txt")
+    write(docs / "copy" / "leave.txt")   # the same content twice is one document
+    write(docs / "expenses.txt", EXPENSES)
+    project.add_folder(docs)
+    project.sync()
+
+    project.remove(next(d for d in project.documents() if "leave" in d.filename).id)
+    project.sync()
+    project.sync()
+    assert [d.filename for d in project.documents()] == ["expenses.txt"]
+
+    project.add_folder(docs)
+    project.sync()
+    assert len(project.documents()) == 2
+
+
 # --- sync -----------------------------------------------------------------------------------------
 
 def test_sync_indexes_new_files_and_reports_unchanged_ones(project, docs):

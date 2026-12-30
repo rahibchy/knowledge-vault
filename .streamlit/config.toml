@@ -2,6 +2,7 @@
 gatherUsageStats = false   # keep the "nothing leaves your machine" promise
 
 [server]
+address = "localhost"      # there is no login, so only this computer may open the app
 maxUploadSize = 50
 
 [theme]
